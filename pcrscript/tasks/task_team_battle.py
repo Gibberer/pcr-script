@@ -303,12 +303,40 @@ class TeamBattle(TimeLimitTask):
         visible = next((b for b in map_bosses(screen) if b.lane == boss.lane and b.lap == boss.lap), None)
         if visible is None:
             raise BossChanged('目标首领已变化，停止使用旧模拟战结果')
-        self.ui.click((visible.x, visible.y))
         def refresh_after_popup(s):
             if self.popup(s):
                 raise BossChanged('打开首领期间行会奖励或阶段刷新，重新读取地图')
-        screen = self.ui.wait(lambda s: s.find('魔物详情', (25, 15, 245, 78), exact=True),
-                              '团队战魔物详情', handle=refresh_after_popup)
+        loading = '正在进行数据连接|加载中'
+        if screen.find(loading):
+            # A tap during the data connection is dropped (2026-11-29).
+            screen = self.ui.wait(lambda s: self.map_clear(s) and not s.find(loading),
+                                  '团队战地图加载完成', handle=refresh_after_popup)
+        detail_page = None
+        for _ in range(3):
+            self.ui.click((visible.x, visible.y))
+            idle_since = None
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                self.check_deadline()
+                observed = self.ui.capture()
+                if observed.find('魔物详情', (25, 15, 245, 78), exact=True):
+                    detail_page = observed
+                    break
+                refresh_after_popup(observed)
+                if self.map_clear(observed) and not observed.find(loading):
+                    # Only a settled map with no detail means the tap was lost.
+                    idle_since = idle_since or time.monotonic()
+                    if time.monotonic() - idle_since >= 3:
+                        break
+                else:
+                    idle_since = None
+                time.sleep(.5)
+            if detail_page is not None:
+                break
+        if detail_page is None:
+            self.ui.save('team_battle_boss_tap_lost')
+            raise EventUIError('团队战魔物详情未打开：点击首领三次均无响应')
+        screen = detail_page
         detail = boss_detail(screen, visible, self.ui)
         from ..run_session import emit
         emit('team_battle.boss', lane=detail.lane, lap=detail.lap,
@@ -873,7 +901,10 @@ class TeamBattle(TimeLimitTask):
                     if 0 <= damage_ratio < 100:
                         actual_damage = result_damage(screen)
                         if actual_damage is None:
-                            raise EventUIError('团队战结算伤害无法确认')
+                            # The result stays up: read the next frame. The
+                            # battle deadline still bounds an unreadable one.
+                            time.sleep(.4)
+                            continue
                         evidence = str(self.ui.save('team_battle_'+('simulation' if simulate else 'real')
                                                     +'_partial_'+str(len(self.report['simulations'])
                                                                      +len(self.report['battles'])), screen))

@@ -186,6 +186,28 @@ class TeamBattleTests(unittest.TestCase):
         self.assertEqual([c.args[0].lap for c in task.open_boss.call_args_list], [1, 2])
         task.ui.expect_click.assert_called_once_with('取消', (560, 425, 755, 505), exact=True)
 
+    def test_lost_boss_tap_after_data_connection_is_repeated(self):
+        image = np.full((540, 960, 3), 240, np.uint8)
+        def mapped(*extra):
+            return EventScreen(image, [box('团队战', 105, 35), box('剩余挑战次数', 350, 406),
+                                       box('讨伐信息', 240, 450), box('第23轮', 480, 215), *extra])
+        loading = mapped(box('正在进行数据连接', 480, 80))
+        detail = EventScreen(image, [box('魔物详情', 105, 42)])
+        task = TeamBattle.__new__(TeamBattle)
+        task.ui = Mock()
+        task.check_deadline = Mock()
+        task.popup = Mock(return_value=False)
+        task.ui.wait.return_value = mapped()
+        # The first tap is swallowed: the map stays settled, then the retry opens it.
+        task.ui.capture.side_effect = [mapped()]*3 + [detail]
+        clock = iter(range(0, 1000))
+        fake = SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda s: None)
+        with patch('pcrscript.tasks.task_team_battle.time', fake),                 patch('pcrscript.tasks.task_team_battle.boss_detail', side_effect=lambda s, b, ui: b),                 patch('pcrscript.run_session.emit'):
+            boss, screen = task.open_boss(Boss(2, 23, 480), screen=loading)
+        self.assertIs(screen, detail)
+        task.ui.wait.assert_called_once()  # Waited for the data connection first.
+        self.assertEqual(task.ui.click.call_count, 2)
+
     def test_defeated_target_notice_recovers_to_map_without_battle_clicks(self):
         image = np.full((540, 960, 3), 240, np.uint8)
         notice = EventScreen(image, [box('错误提示', 480, 147),
@@ -551,6 +573,25 @@ class TeamBattleTests(unittest.TestCase):
         self.assertEqual(outcome['actual_damage'], 34_000_000)
         task.map_after_battle.assert_called_once()
 
+    def test_unreadable_result_damage_reads_the_next_frame(self):
+        image = np.zeros((540, 960, 3), np.uint8)
+        formation = EventScreen(image, [box('战斗开始', 850, 455)])
+        formation.blue_button = Mock(return_value=True)
+        def result(damage):
+            return EventScreen(image, [box('RESULT', 480, 60), box('伤害合计', 85, 25), box(damage, 155, 50),
+                                       box('伤害比例', 390, 490), box('48.57%', 520, 490), box('下一步', 805, 490)])
+        task = TeamBattle.__new__(TeamBattle)
+        task.ui = Mock()
+        task.ui.capture.side_effect = [formation, result('3400OOOO'), result('34000000×3.0')]
+        task.ui.save.return_value = 'real-partial.png'
+        task.options = {'battle_timeout': 220}
+        task.report = {'simulations': [], 'battles': []}
+        task.map_after_battle = Mock()
+        with patch('pcrscript.tasks.task_team_battle.time.sleep'):
+            outcome = task.battle(False, (), reference_damage=30_000_000, boss_hp=70_000_000)
+        self.assertEqual(outcome['actual_damage'], 34_000_000)
+        self.assertEqual(task.ui.capture.call_count, 3)
+
     def test_real_attack_on_boss_killed_by_another_member_is_voided(self):
         from pcrscript.tasks.task_team_battle import AttackVoided
         image = np.zeros((540, 960, 3), np.uint8)
@@ -581,6 +622,14 @@ class TeamBattleTests(unittest.TestCase):
         result = EventScreen(np.zeros((540, 960, 3), np.uint8),
                              [box('伤害合计', 85, 25), box('35671598×3.0', 155, 50)])
         self.assertEqual(result_damage(result), 35_671_598)
+        # 2026-11-29: a stray glyph after the multiplier.
+        noisy = EventScreen(np.zeros((540, 960, 3), np.uint8),
+                            [box('伤害合计', 85, 25), box('155026915×5.0斤', 155, 50, .957)])
+        self.assertEqual(result_damage(noisy), 155_026_915)
+        # Without the multiplier the end of the number is unknown.
+        bare = EventScreen(np.zeros((540, 960, 3), np.uint8),
+                           [box('伤害合计', 85, 25), box('155026915斤', 155, 50)])
+        self.assertIsNone(result_damage(bare))
 
     def test_damage_only_simulation_never_starts_normal_attack(self):
         # The task covers A/B/C stages only: normal attacks must kill even

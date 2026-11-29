@@ -219,7 +219,12 @@ def result_damage(screen: EventScreen) -> int | None:
     """Read damage, excluding the score multiplier shown beside it."""
     if not screen.find('伤害合计', (35, 0, 160, 42), exact=True):
         return None
-    value = screen.find(r'\d[\d,]*(?:[×xX*][\d.]+)?', (45, 30, 300, 78), exact=True)
+    roi = (45, 30, 300, 78)
+    value = screen.find(r'\d[\d,]*(?:[×xX*][\d.]+)?', roi, exact=True)
+    if value is None:
+        # A stray glyph can trail the multiplier (「155026915×5.0斤」,
+        # 2026-11-29); the multiplier still marks where the damage ends.
+        value = screen.find(r'^\d[\d,]*[×xX*]\d+(?:\.\d+)?', roi)
     if value is None or value.score < .95:
         return None
     match = re.match(r'([\d,]+)', normalized(value.text))
