@@ -110,6 +110,8 @@ def source_queries(terms: list[str], stage: str, effort: str, *, kind: str,
         server = {'cn': '国服', 'jp': '日服', 'tw': '台服'}[region]
         label = 'SP+' if difficulty == 'special_plus' else 'SP'
         queries = ['公主连结 '+server+' '+term+' '+label+' 作业' for term in terms[:3]] + queries
+        if difficulty == 'special_plus':
+            queries.insert(min(3, len(terms)), '公主连结 '+server+' '+terms[min(1, len(terms)-1)]+' EX+ 作业')
     if stage:
         queries.append('公主连结 '+terms[min(1, len(terms)-1)]+' 攻略')
     if kind == 'recollection':
@@ -398,7 +400,7 @@ def discover_sources(options: dict, *, api=None, check=lambda: None, exclude_sou
             errors.append(dict(stage='metadata',bvid=bvid,error=type(error).__name__+': '+str(error)[:240]))
     deferred = []
     if kind in ('event', 'revival'):
-        plus = re.compile(r'特别(?:战斗)?\s*[＋+]|SP\s*[＋+]', re.I)
+        plus = re.compile(r'特别(?:战斗)?\s*[＋+]|SP\s*[＋+]|(?<![a-z0-9])EX(?![a-z0-9]|\s*技能)', re.I)
         candidates.sort(key=lambda item: (item['region'] != region,
             options.get('difficulty') == 'special_plus' and not bool(plus.search(item['title']))))
     if high_search:

@@ -13,10 +13,9 @@ Extra:
 StoryEvent:
   source_urls: [] # 本活动优先攻略链接；未填写时自动搜索
   discover_sources: true
-  allow_local_trials: true # 解析缺培养时按账号状态有限试打，记录假设与尝试
   use_local_teams: false # 旧 YAML 方案的过渡兼容；默认不依赖本地作业
   first_clear: false # 首日验证待办，日常不执行首通
-  bosses: false # 未通关首领留待活动首日实测
+  bosses: true # 用本期攻略挑战未通关首领
   stories: true
   memoirs: true
   missions: true # 每天检查每日、普通、特别、称号四栏奖励
@@ -28,7 +27,6 @@ RevivalEvent:
   account_key: default # 同一账号保持不变；切换账号时使用不同值
   source_urls: [] # 本复刻活动优先攻略链接
   discover_sources: true
-  allow_local_trials: true
   use_local_teams: false
   timeout: 2400
   battle_timeout: 220
@@ -61,7 +59,6 @@ RecollectionFirstClear: # 按需运行 recollection_first_clear，不加入普�
   timeout: 3600
   battle_timeout: 220
   discover_sources: true
-  allow_local_trials: false
   source_urls: []
   sources: {}
 TeamBattle:
@@ -82,7 +79,6 @@ AbyssSubjugation:
   allow_divine_amulets: false
   timeout: 7200
   battle_timeout: 240
-  allow_local_trials: true
   auto_collect_house_stamina: true
   preview_only: false
 # 需要首页的任务由调度器自动返回首页，无需穿插 tohomepage。
@@ -140,7 +136,6 @@ Dungeon:
   timeout: 3600
   battle_timeout: 220
   max_battles: 30
-  allow_local_trials: false # 需明确授权才按账号现状试打
   preflight: true
   audit_only: false
   review_on_unexpected: true
@@ -160,7 +155,6 @@ CharacterBond:
 
 # 按需启用，本地试验不自动加入上述日常。
 Abyss:
-  allow_local_trials: false
   source_urls: [] # 本深域任务优先使用的攻略链接
   audit_only: false
   elements: [fire, water, wind, light, dark]

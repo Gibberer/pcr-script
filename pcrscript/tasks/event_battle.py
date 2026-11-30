@@ -198,6 +198,20 @@ class EventCombat:
                      and not frame.find('进行中战斗'), '返回战斗', timeout=10)
         return True
 
+    @staticmethod
+    def battle_ending(screen: EventScreen) -> bool:
+        """Time is up or the boss HP reads 0: the result animation is next.
+
+        Observed 2026-11-30 (CN special+): both the 0:01 time-up and the
+        0/640000000 kill frames dim the party portraits like casualties."""
+        clock = screen.find(r'\d:\d{2}$', (750, 0, 850, 55))
+        if clock:
+            minutes, seconds = re.search(r'(\d):(\d{2})$', normalized(clock.text)).groups()
+            if int(minutes)*60+int(seconds) <= 1:
+                return True
+        health = screen.find(r'^\d+/\d{6,}$', (300, 0, 960, 100))
+        return bool(health and normalized(health.text).split('/')[0].lstrip('0') == '')
+
     def run(self, party: EventParty | None = None, order: Sequence[str] | None = None, resume: bool = False) -> BattleResult:
         if not resume:
             formation = self.ui.capture()
@@ -248,7 +262,10 @@ class EventCombat:
                     continue
                 # Require repeated dark faces with empty, visible HP bars;
                 # colored KO portraits and UB flashes need separate cues.
-                if time.monotonic()-started > 8:
+                if self.battle_ending(s):
+                    # The settlement darkens the party row; it is not a loss.
+                    dead_frames = 0
+                elif time.monotonic()-started > 8:
                     dark = len(portrait_states(s.image, self.portraits)['fallen'])
                     dead_frames = dead_frames+1 if (party.allow_deaths if party else 0) < dark < 5 else 0
                     if dead_frames >= 3:
@@ -368,6 +385,30 @@ class EventBattles:
         if not catalog:
             raise EventUIError("没有识别到新版活动关卡")
         return catalog
+
+    def strategy_area(self):
+        """Event name for source searches, from the catalogue or the live help page.
+
+        May navigate through the help page; call it from the event home flow,
+        never from a formation page."""
+        if getattr(self, '_area_checked', False):
+            return self._area
+        self._area_checked, self._area = True, None
+        title = self.r.home().text((0, 160, 940, 460))
+        try:
+            from ..news import fetch_event_news
+            current = fetch_event_news().hatsune
+            if current and normalized(current.name) in normalized(title):
+                self._area = current.name
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            self.r.report.setdefault('source_errors', []).append('活动名称核验失败：'+str(error)[:160])
+        if self._area is None:
+            try:
+                self._area = self.r.event_identity()
+            except EventUIError as error:
+                self.r.report['pending'].append(str(error))
+            self.r.home()
+        return self._area
 
     def first_clear(self) -> None:
         from .event_first_clear import EventFirstClear

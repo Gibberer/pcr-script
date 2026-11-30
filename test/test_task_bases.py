@@ -36,7 +36,10 @@ class TaskBaseTests(TestCase):
         robot = SimpleNamespace(driver=object(), task_config={'Example': {'timeout': 20}})
         task = ContextTask(robot)
         self.assertEqual(task(value=7), 7)
-        self.assertEqual(task.task_options(), {'timeout': 20})
+        from pcrscript.tasks.base import FIXED_SOURCE_POLICY
+        self.assertEqual(task.task_options(), {'timeout': 20, **FIXED_SOURCE_POLICY})
+        robot.task_config['Example'].update(allow_local_trials=False, require_source_settings=True)
+        self.assertEqual(task.task_options(), {'timeout': 20, **FIXED_SOURCE_POLICY})
         for attr in ('define_width', 'define_height', 'set_progress', 'template_match',
                      'action_squential', 'action_once', 'adapted_region'):
             self.assertFalse(hasattr(task, attr), attr)

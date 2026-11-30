@@ -13,6 +13,12 @@ from ..run_session import atomic_json, clock as time, failure, checkpoint
 from ..game_ui.screen import EventUI, EventUIError, normalized
 from ..game_ui.dawn_labyrinth import navigation_exit as maze_navigation_exit
 from ..game_ui.recollection import navigation_exit as recollection_navigation_exit
+from ..game_ui.event_layout import auto_advance_cancel
+
+
+# The help heading is plain text; 2026-11-30 CN titles carry （终末）-style
+# parentheses, which OCR returns half-width.
+HELP_TITLE = r'^[\u4e00-\u9fffA-Za-z·\s()（）]{6,60}$'
 
 
 class CampaignClean(TimeLimitTask):
@@ -89,7 +95,7 @@ class CampaignClean(TimeLimitTask):
         if s.find('首领战解锁确认', (300, 100, 650, 185), exact=True):
             if not s.find('活动剧情的剧透|自动解锁首领战'):
                 raise EventUIError('首领解锁确认内容未核实')
-            label, roi = ('解锁', (410, 340, 550, 410)) if self.options.get('bosses', False) else ('取消', (260, 340, 410, 410))
+            label, roi = ('解锁', (410, 340, 550, 410)) if self.options.get('bosses', True) else ('取消', (260, 340, 410, 410))
             self.ui.expect_click(label, roi, exact=True)
             self.ui.wait(lambda f: not f.find('首领战解锁确认', (300, 100, 650, 185), exact=True), '首领解锁确认结束')
             return True
@@ -106,6 +112,15 @@ class CampaignClean(TimeLimitTask):
                     self.ui.save("event_entry_tutorial", s)
                     self.ui.click((780, 488))
                     return True
+        from ..game_ui.event_layout import map_dialogue
+        if (not s.find('菜单', (840, 0, 960, 100)) and map_dialogue(s)
+                and s.find('挑战|首领|魔物', (180, 415, 800, 505))):
+            # 花凛 introduces a newly unlocked boss over the dimmed quest
+            # page (2026-11-30 special+). Her name plate reads below the OCR
+            # floor, so the plate/panel shape and boss wording identify it.
+            self.ui.save("event_boss_tutorial", s)
+            self.ui.click((780, 488))
+            return True
         title_roi = (240, 110, 720, 185)
         if not s.find("获得活动登录奖励", title_roi, exact=True):
             return False
@@ -167,6 +182,17 @@ class CampaignClean(TimeLimitTask):
             if (cancel := maze_navigation_exit(s) or recollection_navigation_exit(s)) is not None:
                 self.ui.click(cancel)
                 continue
+            if cancel := auto_advance_cancel(s):
+                self.ui.click(cancel)
+                continue
+            if (s.find(r'活动关卡[HN]-\d+', (30, 20, 570, 85), exact=True)
+                    and s.find('挑战', (740, 420, 945, 510), exact=True)):
+                # A stage detail left open under an interrupted first clear.
+                # Its cancel only closes the detail; nothing is spent.
+                cancel = s.find('取消', (540, 420, 740, 510), exact=True)
+                if cancel and cancel.score >= .95:
+                    self.ui.click(cancel)
+                    continue
             if self.entry_dialog(s):
                 continue
             if s.find("角色详情", (300, 0, 700, 70)):
@@ -232,6 +258,10 @@ class CampaignClean(TimeLimitTask):
                 self.ui.expect_click("取消", (460, 440, 710, 520), exact=True)
             elif s.find('自动推进设定', (200, 0, 750, 80), exact=True):
                 self.ui.expect_click('取消', (250, 420, 480, 520), exact=True)
+            elif s.find('伤害报告', (760, 0, 960, 60)) and s.find('下一步', (760, 440, 930, 510), exact=True):
+                # A multi-phase boss result (2026-11-30 special+). 再次挑战
+                # beside it would spend another attempt; only step on.
+                self.ui.click(s.find('下一步', (760, 440, 930, 510), exact=True))
             elif s.find(r"BOSS详情|关卡详情|队伍编组|活动关卡[HN]-\d+", (0, 0, 730, 85)):
                 cancel = s.find('取消', (550, 420, 950, 520), exact=True)
                 if cancel:
@@ -273,20 +303,27 @@ class CampaignClean(TimeLimitTask):
 
     def event_identity(self) -> str:
         """Read the list-layout event's own title when calendars lag behind."""
-        names = []
-        title_parts = []
-        for _ in range(2):
+        readings = []
+        for _ in range(5):
             s = self.home()
             if not s.find(r'举办时间.*\d+/\d+', (300, 420, 680, 465)):
                 raise EventUIError('当前活动举办时间未确认')
             lines = s.all(r'^[\u4e00-\u9fffA-Za-z·]{4,50}$', (300, 280, 680, 425))
             if not 1 <= len(lines) <= 2:
                 raise EventUIError('当前活动中文标题未能唯一确认')
-            parts = [normalized(line.text) for line in sorted(lines, key=lambda line: line.center[1])]
-            names.append(''.join(parts))
-            title_parts.append(parts)
-            self.ui.save('event_identity_' + str(len(names)), s)
+            readings.append([normalized(line.text) for line in sorted(lines, key=lambda line: line.center[1])])
+            self.ui.save('event_identity_' + str(len(readings)), s)
+            # A decorative main title can fall just under the OCR score floor
+            # in one frame (2026-11-30). Compare two frames that both read the
+            # most lines instead of a full title against a subtitle alone.
+            if sum(len(parts) == 2 for parts in readings) >= 2:
+                break
             time.sleep(.5)
+        most = max(map(len, readings))
+        title_parts = [parts for parts in readings if len(parts) == most][-2:]
+        if len(title_parts) < 2:
+            raise EventUIError('当前活动标题多帧不一致')
+        names = [''.join(parts) for parts in title_parts]
         # Decorative main/subtitle boxes can overlap vertically, making OCR
         # reverse their center order. Keep both orders as candidates; the
         # independently read plain help heading must still validate each.
@@ -308,12 +345,12 @@ class CampaignClean(TimeLimitTask):
                 help_attempts += 1
                 self.ui.click((button.center[0], max(20, button.center[1]-25)), delay=1.5)
         self.ui.wait(lambda f: f.find('帮助', (300, 0, 700, 70), exact=True)
-                     and len(f.all(r'^[\u4e00-\u9fffA-Za-z·\s]{6,60}$', (180, 145, 820, 205))) == 1,
+                     and len(f.all(HELP_TITLE, (180, 145, 820, 205))) == 1,
                      '活动帮助标题加载', handle=retry_help)
         headings = []
         for _ in range(2):
             help_screen = self.ui.capture()
-            titles = help_screen.all(r'^[\u4e00-\u9fffA-Za-z·\s]{6,60}$', (180, 145, 820, 205))
+            titles = help_screen.all(HELP_TITLE, (180, 145, 820, 205))
             if len(titles) != 1:
                 raise EventUIError('活动帮助中的当前标题未能唯一确认')
             headings.append(normalized(titles[0].text))
@@ -366,9 +403,26 @@ class CampaignClean(TimeLimitTask):
         read_count = 0
         idle = 0
         unchanged = None
+        previous = None
+        movie_frames = movie_taps = 0
         for _ in range(300):
             self.check_deadline()
             s = self.ui.capture()
+            moving, previous = s.silent_movie(previous), s.image
+            if moving:
+                # A captionless anime cut keeps moving with no chrome. Its
+                # top-right hotspot opens the skip confirmation handled by
+                # story_dialog; never count playback as an unknown branch.
+                movie_frames += 1
+                idle = 0
+                if movie_frames >= 3 and movie_taps < 6:
+                    self.ui.save(f"story_movie_{movie_taps:02d}", s)
+                    self.ui.click((898, 45))
+                    movie_taps += 1
+                    movie_frames = 0
+                time.sleep(1)
+                continue
+            movie_frames = 0
             if self.entry_dialog(s) or self.story_dialog(s):
                 idle = 0
                 continue
@@ -803,21 +857,21 @@ class CampaignClean(TimeLimitTask):
                 self.report["status"] = "unavailable"
                 return self.report
             entered = True
-            if self.options.get("first_clear", False) or self.options.get("bosses", False):
+            if self.options.get("first_clear", False) or self.options.get("bosses", True):
                 from .event_battle import EventBattles
                 battles = EventBattles(self)
             stages = []
             if self.options.get("first_clear", False):
                 stages.append(('首次过关', battles.first_clear))
-            if self.options.get('bosses', False) and self.options.get('stories', True):
+            if self.options.get('bosses', True) and self.options.get('stories', True):
                 stages.append(('剧情', self.stories))
-            if self.options.get("bosses", False):
+            if self.options.get("bosses", True):
                 stages.append(('首领', battles.bosses))
             if hard_chapter:
                 stages.append(('困难扫荡', self.sweep))
             if exhaust_power:
                 stages.append(('普通扫荡', lambda: self.sweep(hard=False)))
-            if self.options.get("stories", True) and not self.options.get('bosses', False):
+            if self.options.get("stories", True) and not self.options.get('bosses', True):
                 stages.append(('剧情', self.stories))
             if self.options.get("memoirs", True):
                 stages.append(('回忆录', self.memoirs))

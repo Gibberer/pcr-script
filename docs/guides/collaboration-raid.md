@@ -17,7 +17,6 @@ GUI 添加“活动日常”，在 `Activities.types` 中启用 `collaboration_r
 ```yaml
 CollaborationRaid:
   first_clear: true
-  allow_local_trials: true
   discover_sources: true
   source_urls: []
   max_battles: 6

@@ -2013,16 +2013,16 @@ class SubjugationTests(TestCase):
     def test_legacy_sweep_only_configuration_does_not_enable_new_source_battles(self):
         game = Game()
         game.tickets = 1
-        task = self.task(game, normal_team=[1, 1], allow_local_trials=False)
+        task = self.task(game, normal_team=[1, 1], first_clear=False)
         report = task.run(EVENT)
         self.assertIs(task.options['first_clear'], False)
         self.assertEqual(report['status'], 'blocked')
         self.assertEqual(game.normal_commits+game.real_battles, 0)
         task.source_parties.assert_not_called()
 
-    def test_minimal_legacy_sweep_only_options_require_explicit_first_clear_opt_in(self):
-        self.assertIs(validate_options(dict(allow_local_trials=False))['first_clear'], False)
-        self.assertIs(validate_options(dict(first_clear=True, allow_local_trials=False))['first_clear'], True)
+    def test_first_clear_defaults_on_and_explicit_sweep_only_stays_off(self):
+        self.assertIs(validate_options({})['first_clear'], True)
+        self.assertIs(validate_options(dict(first_clear=False))['first_clear'], False)
 
     def test_failure_keeps_different_source_switches_eligible_and_resumes_the_same_stream(self):
         game = Game()

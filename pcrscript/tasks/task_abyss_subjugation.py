@@ -37,9 +37,9 @@ class BossPartyUnavailable(SubjugationBlocked):
 
 
 def migrate_options(options):
-    """Remove retired saved-team settings without expanding old sweep-only runs."""
+    """Remove retired saved-team settings; sweep-only runs set first_clear: false."""
     value = dict(options)
-    value.setdefault('first_clear', value.get('allow_local_trials') is not False)
+    value.setdefault('first_clear', True)
     value.pop('normal_team', None)
     value.pop('boss_teams', None)
     return value

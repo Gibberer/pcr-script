@@ -25,17 +25,12 @@ LunaTower:
 StoryEvent:
   source_urls: []
   discover_sources: true
-  allow_local_trials: true
-  allow_phase_continuation_trials: false
-  allow_limited_phase_continuation_trials: false
-  allow_party_variants: false
-  require_source_settings: true
   use_local_teams: false
   first_clear: false
   max_first_clear_stamina: 200
   collect_house_stamina: true
   first_clear_timeout: 900
-  bosses: false
+  bosses: true
   stories: true
   memoirs: true
   missions: true
@@ -47,7 +42,6 @@ RevivalEvent:
   account_key: default
   source_urls: []
   discover_sources: true
-  allow_local_trials: true
   use_local_teams: false
   timeout: 2400
   battle_timeout: 220
@@ -85,7 +79,6 @@ RecollectionFirstClear:
   areas: [记忆领域, 霸瞳皇帝的领域, 泽恩的领域, 米洛克的领域]
   source_urls: []
   discover_sources: true
-  allow_local_trials: false
   auto_equip_priorities: {}
   retry_failed_parties: false
   sources: {}
@@ -106,7 +99,6 @@ CollaborationRaid:
   exchange: true
   discover_sources: true
   source_urls: []
-  allow_local_trials: true
   timeout: 5400
   battle_timeout: 240
   max_battles: 6
@@ -124,7 +116,6 @@ BattleStadium:
   claim_rewards: true
   discover_sources: true
   source_urls: []
-  allow_local_trials: true
   sources: {}
 AbyssSubjugation:
   first_clear: true
@@ -146,7 +137,6 @@ AbyssSubjugation:
   allow_divine_amulets: false
   on_demand_cultivation: true
   preview_only: false
-  allow_local_trials: true
   auto_collect_house_stamina: true
 Task:
   1:
@@ -178,7 +168,6 @@ Dungeon:
   timeout: 3600
   battle_timeout: 220
   max_battles: 30
-  allow_local_trials: false
   preflight: true
   audit_only: false
   review_on_unexpected: true
@@ -203,7 +192,6 @@ Abyss:
   search_effort: normal
   auto_collect_house_stamina: true
   prepare_only: false
-  allow_local_trials: false
   source_urls: []
   audit_only: false
   elements: [fire, water, wind, light, dark]

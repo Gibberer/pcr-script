@@ -119,7 +119,15 @@ class EventFormation(PortraitSelection):
         identity = normalized(identity) if identity is not None else None
         equipment, evidence = self.badges.observe(self.ui, rect) if full and rect else (None, None)
         self.ui.swipe(pos, pos, 900)
-        s = self.ui.wait(lambda s: s.find("角色详情", (300, 0, 650, 70)), "角色详情")
+        try:
+            s = self.ui.wait(lambda s: s.find("角色详情", (300, 0, 650, 70)), "角色详情", timeout=10)
+        except EventUIError:
+            # A long press occasionally registers as nothing (2026-11-30).
+            # Retry only while the same formation card list is still shown.
+            if not self.ui.capture().find("队伍编组", (300, 0, 650, 70)):
+                raise
+            self.ui.swipe(pos, pos, 900)
+            s = self.ui.wait(lambda s: s.find("角色详情", (300, 0, 650, 70)), "角色详情")
         if s.find('检测到手柄'):
             # Android's connection toast can temporarily cover the name and
             # level. Wait for this observed overlay; never infer hidden text.
@@ -325,6 +333,12 @@ class EventFormation(PortraitSelection):
             # Android's `input text` rejects Chinese on some emulators. The
             # existing full-roster scan verifies costumes without text input.
             return self._select_by_scrolling(party)
+        absent = [m.name for m in party.members if normalized(m.name) in getattr(self, 'unowned', ())]
+        if absent:
+            # Candidate parties share members; a version already proven
+            # missing this run cannot appear for the next candidate.
+            return False, {"unready": [{"character": name, "reasons": ["本次运行已确认账号没有该版本的角色"]}
+                                       for name in absent]}
         if not self.prepare_search():
             return self._select_by_scrolling(party)
         failures = []
@@ -361,10 +375,18 @@ class EventFormation(PortraitSelection):
                     continue
                 x, y, w, h = rect
                 pos = (x+w//2, y+h//2)
-                # A matching public avatar already proves the full costume.
-                # Unknown or ambiguous matches still enter the skill page.
-                actual = self.inspect(pos, rectangle=rect, expected_name=member.name,
-                                      verify_skills=False)
+                prior = getattr(self, 'observed', {}).get(wanted)
+                if (identity == wanted and prior is not None and prior.identity_verified
+                        and prior.observed_at is not None and 0 <= time.time()-prior.observed_at < 3600):
+                    # The portrait proves who this card is, and this run already
+                    # read the member's build. Candidate parties share members;
+                    # reopening the same detail page per party only costs time.
+                    actual = prior
+                else:
+                    # A matching public avatar already proves the full costume.
+                    # Unknown or ambiguous matches still enter the skill page.
+                    actual = self.inspect(pos, rectangle=rect, expected_name=member.name,
+                                          verify_skills=False)
                 if not actual.identity_verified or normalized(actual.name) != wanted:
                     continue
                 found = True
@@ -376,6 +398,10 @@ class EventFormation(PortraitSelection):
                 break
             if not found:
                 failures.append({"character": member.name, "reasons": ["未在搜索结果中确认该版本的角色"]})
+                if hasattr(self, 'note_unowned'):
+                    self.note_unowned([member.name])
+                # The party cannot be fielded; skip auditing its other members.
+                break
         self.ui.click(self.search_reset)
         if failures:
             return False, {"unready": failures}

@@ -16,7 +16,17 @@ def search_text_confirmed(base, screen, *, exact=False, area=(300, 110, 640, 165
                               ('菈比莉斯塔', '莅比莉斯塔')):
         if base == expected:
             entered = entered.replace(mistaken, expected)
-    return entered == base if exact else base in entered
+    if entered == base if exact else base in entered:
+        return True
+    # OCR can render one glyph of the field in a traditional or look-alike
+    # form (薇奥莉特 -> 薇奧莉特, 2026-11-30). A filtered result card whose own
+    # label is exactly the name proves the game applied this query; a wrong
+    # character in the field would not return that card.
+    if (exact and len(base) >= 2 and len(entered) == len(base)
+            and sum(a != b for a, b in zip(entered, base)) == 1):
+        return any(item.score >= .95 and normalized(item.text) == base and y2 < item.center[1] <= 375
+                   for item in screen.items)
+    return False
 
 
 def search_reset_confirmed(screen, *, page, page_area, field_area):

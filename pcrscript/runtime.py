@@ -106,7 +106,9 @@ def run_task_with_config(config: dict[str, Any], task_name: str, *args: Any,
 def print_report(report: Any) -> None:
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if isinstance(report, dict) and report.get('status') in ('partial', 'error', 'blocked'):
-        raise SystemExit(2)
+        # The report already states why; a session must not record a crash.
+        from .run_session import ReportExit
+        raise ReportExit(2)
 
 
 def open_leidian_emulator(dnpath: str) -> int:

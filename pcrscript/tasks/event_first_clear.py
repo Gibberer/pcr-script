@@ -1,5 +1,4 @@
 """First clears through the list event's native, bounded auto-advance flow."""
-from dataclasses import asdict
 import math
 import re
 
@@ -10,19 +9,30 @@ from pcrscript.run_session import clock as time
 from ..game_ui.screen import EventUIError, normalized
 from ..game_ui.avatar_assets import ensure_avatar_index
 
+# Boss guides from the hardest scope down. A party that clears an event boss
+# also clears the N/H quests, so first clears reuse these instead of trying
+# whatever team the account last saved.
+STRATEGY_SCOPES = tuple((difficulty, mode) for difficulty in ('special_plus', 'special') for mode in (3, 2, 1))
+
 
 def auto_advance_result(ui, s):
     """Read the native settlement, including after a process restart."""
     if not s.find('自动推进结束', (300, 100, 650, 185), exact=True):
         return None
     ui.save('first_clear_end', s)
-    if s.find('战斗失败|体力不足|挑战失败') or not s.find('由于是最终关卡|特别内容.*解锁|解锁.*特别内容'):
+    short = bool(s.find('体力不足')) and not s.find('战斗失败|挑战失败')
+    if s.find('战斗失败|挑战失败') or not (short or s.find('由于是最终关卡|特别内容.*解锁|解锁.*特别内容')):
         raise EventUIError('自动推进提前停止：' + s.text())
     count = ui.number(s, (525, 180, 590, 220))
     spent = ui.number(s, (635, 290, 715, 335))
     if count is None or spent is None or count <= 0 or spent <= 0:
         raise EventUIError('自动推进结算关卡数或体力消耗未确认')
-    return dict(cleared=count, spent=spent, final=bool(s.find('由于是最终关卡')), reason=s.text())
+    return dict(cleared=count, spent=spent, final=bool(s.find('由于是最终关卡')), reason=s.text(),
+                stamina_short=short)
+
+
+class StaminaShortage(EventUIError):
+    """The auto-advance preview needs more stamina than the account holds."""
 
 
 class EventFirstClear:
@@ -41,60 +51,14 @@ class EventFirstClear:
         self.spent = self.r.report.get('recovered_first_clear', {}).get('spent', 0)
         self.target = None
         self.current = None
-        self.unreleased = {}
+        self.area = None
+        self.rejected = set()
+        self.assets = None
+        self.house_tried = False
+        # Spend only stamina already held once the Guild House is empty.
+        self.without_recovery = True
 
-    def audit_party(self):
-        self.r.report_progress('活动首通 · 核对保存队伍和装备')
-        if self.r.options.get('allow_local_trials', False) is not True:
-            raise EventUIError('未允许使用当前账号队伍试打首通，未开战')
-        formation = self.b.formation
-        s = self.ui.capture()
-        if not s.find('队伍编组', (250, 0, 730, 70)):
-            raise EventUIError('首通编队页面未确认')
-        if len(formation.occupied_slots(s)) != 5:
-            raise EventUIError('首通需要已选的完整五人队伍')
-        formation.avatars, assets = ensure_avatar_index(
-            self.r.options.get('sources', {}).get('avatars'), check=self.r.check_deadline)
-        previous_inference = formation.infer_costume_from_skills
-        try:
-            formation.infer_costume_from_skills = True
-            members = formation.inspect_current(full=True)
-        finally:
-            # Boss selection shares this object and needs fresh skill levels
-            # for source members absent from the first-clear roster.
-            formation.infer_costume_from_skills = previous_inference
-        unknown = [m for m in members if m.identity_verified and m.unique is None]
-        if unknown:
-            from ..game_ui.character_equipment import inspect_unreleased_equipment
-            from .task_home import ToHomePage
-            self.r.home()
-            for member in unknown:
-                if member.name not in self.unreleased:
-                    proof = inspect_unreleased_equipment(self.ui, member.name)
-                    if proof:
-                        self.unreleased[member.name] = proof
-                    ToHomePage(self.r.robot).run(timeout=60)
-            self.r.enter()
-            self.open_formation(self.current)
-            confirmed = formation.inspect_current(full=False, expected_names=[m.name for m in members], verify_skills=False)
-            if ([m.name for m in confirmed] != [m.name for m in members]
-                    or not all(m.identity_verified for m in confirmed)):
-                raise EventUIError('专武核验后保存队伍发生变化，未开战')
-            for member in unknown:
-                if member.name in self.unreleased:
-                    member.unique = member.unique2 = False
-                    member.equipment_evidence = self.unreleased[member.name]
-        self.r.report['first_clear_party'] = [asdict(m) for m in members]
-        if (len({m.name for m in members}) != 5 or any(
-                not m.identity_verified or m.level is None or m.rank is None or m.stars is None
-                or m.unique is None or m.unique2 is None for m in members)):
-            raise EventUIError('首通队伍身份、培养或专武状态未确认，未开战')
-        self.r.report['first_clear_basis'] = {
-            'build_basis': 'local_trial', 'avatar_cache_hit': assets.get('cache_hit', False),
-            'assumptions': ['使用已选且核验的当前账号队伍推进普通/困难关卡', '全员立即发动连结爆发'],
-        }
-
-    def plan(self, s):
+    def plan(self, s, allow_short=False):
         if not s.find('自动推进设定', (200, 0, 750, 80), exact=True):
             raise EventUIError('未确认列表式活动自动推进设定')
         endpoint = s.find(r'自动推进至活动关卡[HN]-\d+时.*最多消耗', (30, 100, 920, 145))
@@ -105,18 +69,102 @@ class EventFirstClear:
         stamina = self.ui.number(s, (635, 140, 725, 180))
         if cost is None or stamina is None or cost <= 0:
             raise EventUIError('自动推进体力消耗或余额未确认')
-        if cost > stamina or self.spent + cost > self.budget:
-            raise EventUIError('自动推进体力不足或超出首通体力上限，未开战')
+        if self.spent + cost > self.budget:
+            raise EventUIError('自动推进超出首通体力上限，未开战')
+        if cost > stamina and not allow_short:
+            raise StaminaShortage(f'自动推进体力不足（需要{cost}，现有{stamina}），未开战；未购买体力')
         if self.target is not None and self.target != target:
             raise EventUIError('自动推进终点发生变化，停止追加挑战')
         self.target = target
         return {'target': target, 'max_cost': cost, 'stamina_before': stamina}
 
-    def advance(self):
-        self.audit_party()
+    def strategy_candidates(self):
+        """Yield boss-guide parties, searching a lower scope only when needed."""
+        if self.area is None:
+            return
+        for difficulty, mode in STRATEGY_SCOPES:
+            self.r.check_deadline()
+            key = (self.area, difficulty, mode)
+            if key not in self.b.source_pools:
+                self.r.report_progress(f'活动首通 · 搜索{self.area} {difficulty} 模式{mode}作业')
+                self.b.acquire_boss_pool(key, self.area, difficulty, mode)
+            for party in self.b.source_pools[key]:
+                yield difficulty, mode, party
+
+    def select_strategy_party(self):
+        """Field the hardest guide party the account can build; False when none."""
+        from .portrait_selection import portrait_trial
+        from .strategy_trial import declared_trial_issues
+        formation = self.b.formation
+        if self.assets is None:
+            formation.avatars, self.assets = ensure_avatar_index(
+                self.r.options.get('sources', {}).get('avatars'), check=self.r.check_deadline)
+        for difficulty, mode, party in self.strategy_candidates():
+            if party.name in self.rejected:
+                continue
+            self.r.report_progress('活动首通 · 编入攻略队伍 ' + party.name)
+            selection = portrait_trial(formation, party)
+            if selection is None:
+                ready, selection = formation.select(party)
+                declared = getattr(party, 'declared_build', {}) or {}
+                if ready and party.build_basis == 'local_trial' and declared:
+                    issues = {}
+                    for member in party.members:
+                        actual = formation.observed.get(normalized(member.name))
+                        found = (declared_trial_issues(declared.get(normalized(member.name), {}), actual)
+                                 if actual is not None else ['实时培养未读取'])
+                        if found:
+                            issues[member.name] = found
+                    if issues:
+                        ready, selection = False, dict(selection, unready=issues)
+                if not ready:
+                    self.rejected.add(party.name)
+                    self.r.report.setdefault('first_clear_rejected', []).append(dict(
+                        party=party.name, source=party.source, difficulty=difficulty, mode=mode,
+                        unready=selection))
+                    continue
+            self.r.report['first_clear_basis'] = {
+                'build_basis': selection.get('build_basis', party.build_basis),
+                'party': party.name, 'source': party.source,
+                'scope': {'area': self.area, 'difficulty': difficulty, 'mode': mode},
+                'order': selection.get('order'),
+                'avatar_cache_hit': self.assets.get('cache_hit', False),
+                'assumptions': list(selection.get('assumptions') or party.assumptions or [])
+                               + ['首领攻略队伍兼容普通/困难关卡', '全员立即发动连结爆发'],
+            }
+            return True
+        return False
+
+    def collect_house_stamina(self):
+        """Collect produced Guild House stamina once; True when any arrived."""
+        from ..game_ui.guild_house import collect_produced_stamina
+        from .task_home import ToHomePage
+        self.r.report_progress('活动首通 · 领取公会之家体力')
+        page = self.r.home()
+        try:
+            receipt = collect_produced_stamina(self.ui, page)
+        except EventUIError as error:
+            self.r.report['pending'].append('公会之家免费体力：' + str(error))
+            receipt = None
+        ToHomePage(self.r.robot).run(timeout=60)
+        self.r.enter()
+        if receipt is not None:
+            self.r.report.setdefault('house_stamina', []).append(receipt)
+        return bool(receipt) and not receipt.get('empty')
+
+    def advance(self, without_recovery=False):
+        if not self.select_strategy_party():
+            raise EventUIError('未找到可编成的本期首领攻略队伍，首通未开战')
         self.ui.expect_click('下一步', (740, 420, 940, 510), exact=True)
         s = self.ui.wait(lambda f: f.find('自动推进设定', (200, 0, 750, 80)), '自动推进设定')
-        plan = self.plan(s)
+        try:
+            plan = self.plan(s, allow_short=without_recovery)
+        except StaminaShortage:
+            # Leave the preview without its refill or start-anyway buttons.
+            self.ui.save('first_clear_stamina_shortage', s)
+            self.ui.expect_click('取消', (160, 450, 365, 515), exact=True)
+            self.ui.wait(lambda f: not f.find('自动推进设定', (200, 0, 750, 80)), '关闭自动推进设定')
+            raise
         self.ui.save('first_clear_plan', s)
         setting = s.find('立即发动', (300, 265, 440, 320), exact=True)
         if setting is None:
@@ -128,11 +176,16 @@ class EventFirstClear:
         if np.mean((hsv[:, :, 0] > 85) & (hsv[:, :, 0] < 125)
                    & (hsv[:, :, 1] > 80)) < .3:
             raise EventUIError('自动推进立即发动选项未确认')
-        if self.plan(s) != plan:
+        if self.plan(s, allow_short=without_recovery) != plan:
             raise EventUIError('自动推进确认前体力或终点发生变化')
-        start = s.find('战斗开始', (480, 440, 710, 520), exact=True)
+        if plan['max_cost'] > plan['stamina_before']:
+            # Spend only stamina already held; never the refill button.
+            start = s.find('不回复直接开始', (380, 445, 585, 515), exact=True)
+            plan['without_recovery'] = True
+        else:
+            start = s.find('战斗开始', (480, 440, 710, 520), exact=True)
         if not s.blue_button(start):
-            raise EventUIError('自动推进战斗开始按钮不可用')
+            raise EventUIError('自动推进开始按钮不可用')
         self.r.report.setdefault('first_clear_runs', []).append(plan)
         self.r.report_progress('活动首通 · 自动推进至 ' + plan['target'])
         self.ui.click(start)
@@ -206,9 +259,23 @@ class EventFirstClear:
             previous = signature
             name = min(missing, key=lambda n: ('H-' in n, int(n.split('-')[-1])))
             self.current = name
+            if self.area is None:
+                # Resolve before the formation page: the help page navigates.
+                self.area = self.b.strategy_area()
             self.r.report_progress('活动首通 · ' + name)
             self.open_formation(name)
-            plan = self.advance()
+            try:
+                plan = self.advance(without_recovery=self.house_tried and self.without_recovery)
+            except StaminaShortage:
+                if self.house_tried:
+                    raise
+                self.house_tried = True
+                collected = (self.r.options.get('collect_house_stamina', True)
+                             and self.collect_house_stamina())
+                if not collected and not self.without_recovery:
+                    raise
+                previous = None
+                continue
             self.r.home()
             s = self.r.quests()
             balance = s.find(r'\d+/\d+', (650, 0, 785, 45))
@@ -226,4 +293,9 @@ class EventFirstClear:
             self.spent += spent
             plan.update(stamina_after=remaining, spent=spent,
                         stamina_recovered_inferred=recovered)
+            if plan['result'].get('stamina_short'):
+                self.r.report['pending'].append(
+                    f'体力用尽，本次首通推进 {plan["result"]["cleared"]} 关、消耗 {spent} 体力；未购买体力，待恢复后接续')
+                self.r.home()
+                return
         raise EventUIError('首次过图达到步骤上限')

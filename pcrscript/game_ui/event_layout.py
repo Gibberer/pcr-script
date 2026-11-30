@@ -3,14 +3,31 @@ import cv2 as cv
 import numpy as np
 
 
+def auto_advance_cancel(screen):
+    """Cancel of an open auto-advance preview; it spends nothing.
+
+    An interrupted first clear can leave this preview open. Never press its
+    refill or start-anyway buttons. False when no preview is open; None when
+    a preview is open but its cancel button is not certain."""
+    if not screen.find('自动推进设定', (200, 0, 750, 80), exact=True):
+        return False
+    cancel = screen.find('取消', (160, 450, 365, 515), exact=True)
+    return cancel if cancel and cancel.score >= .95 else None
+
+
 def navigation_exit(screen):
     """Leave an observed story-event selector without clicking through a modal."""
+    if (cancel := auto_advance_cancel(screen)) is not False:
+        return cancel
     if screen.find('一?键扫荡确认|扫荡券确认|扫荡结果|获得道具|扫荡完成|扫荡券使用结果|'
                    'BOSS详情|关卡详情|队伍编组|自动推进设定|解锁首领战'):
         return None
     story = screen.find('活动剧情', (45, 0, 300, 65), exact=True)
     if (story and story.score >= .95
-            and screen.find(r'第\d+话', (0, 65, 160, 490), exact=True)
+            # Older lists label episodes on the left; the 2026-11-30 CN event
+            # shows a right-hand card list labelled 第N话 / 终章.
+            and (screen.find(r'第\d+话', (0, 65, 160, 490), exact=True)
+                 or screen.find(r'第\d+话|序章|终章', (460, 65, 920, 520), exact=True))
             and not screen.find('关闭|确认|取消|跳过', (200, 100, 800, 515), exact=True)):
         return (32, 30)
     quests = screen.find('活动关卡.*首领', (0, 0, 330, 65), exact=True)

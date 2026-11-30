@@ -147,6 +147,16 @@ with RunSession('child', sys.argv[1]) as run:
                     child.terminate()
                     child.wait(timeout=5)
 
+    def test_partial_report_exit_is_not_recorded_as_crash(self):
+        from pcrscript.runtime import print_report
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(SystemExit) as raised:
+                with RunSession('test', root) as run:
+                    print_report({'status': 'partial'})
+            self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(list(run.path.glob('incident-*')), [])
+            self.assertEqual(json.loads((run.path/'status.json').read_text(encoding='utf-8'))['state'], 'finished')
+
     def test_error_preserves_traceback_and_frame_before_recovery(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(SystemExit):

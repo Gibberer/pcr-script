@@ -219,15 +219,59 @@ class FirstEntryTests(TestCase):
             return frame((title, 470, 400), ('举办时间:09/29~10/22', 480, 446), ('帮助', 920, 50))
         help_screen = frame(('帮助', 480, 40), ('合成活动的标题名称', 320, 173))
         r.ui.capture.return_value = help_screen
-        r.home = Mock(side_effect=[home('合成活动的标题名祢'), home('合成活动的标题名弥')])
+        r.home = Mock(side_effect=[home('合成活动的标题名祢'), home('合成活动的标题名弥')]*3)
         with patch('pcrscript.tasks.task_story_event.time.sleep'):
             self.assertEqual(r.event_identity(), '合成活动的标题名称')
-        r.home = Mock(side_effect=[home('合成活动的标题名称'), home('另一个合成活动名称')])
+        r.home = Mock(side_effect=[home('合成活动的标题名称'), home('另一个合成活动名称')]*3)
         with patch('pcrscript.tasks.task_story_event.time.sleep'), self.assertRaisesRegex(EventUIError, '多帧'):
             r.event_identity()
         r.home = Mock(return_value=frame(('合成活动的标题名称', 470, 400)))
         with self.assertRaisesRegex(EventUIError, '举办时间'):
             r.event_identity()
+
+    def test_title_frame_missing_low_score_main_title_is_reread(self):
+        r = CampaignClean.__new__(CampaignClean)
+        r.report, r.options = {}, {}
+        r.ui = Mock()
+        def home(main=True):
+            s = frame(('甲衣v乙空的合成节大决战', 385, 379), ('举办时间:11/3011:00~12/2304:59', 480, 446), ('帮助', 920, 50))
+            s.items.extend(frame(('合成冬未之夜', 370, 325)).items)
+            s.items[-1].score = .9 if main else .81
+            return s
+        r.ui.capture.return_value = frame(('帮助', 480, 40), ('合成(终末)之夜 甲衣vs乙空的合成节大决战', 320, 173))
+        r.home = Mock(side_effect=[home(False), home(), home()])
+        with patch('pcrscript.tasks.task_story_event.time.sleep'),                 patch('pcrscript.news.fetch_event_news', side_effect=OSError):
+            self.assertEqual(r.event_identity(), '合成(终末)之夜甲衣vs乙空的合成节大决战')
+        self.assertEqual(r.home.call_count, 3)
+
+    def test_help_heading_may_carry_parentheses(self):
+        r = CampaignClean.__new__(CampaignClean)
+        r.report, r.options = {}, {}
+        r.ui = Mock()
+        def home():
+            return frame(('合成冬未之夜', 370, 325), ('甲衣v乙空的合成节大决战', 385, 379),
+                         ('举办时间:11/3011:00~12/2304:59', 480, 446), ('帮助', 920, 50))
+        r.ui.capture.return_value = frame(('帮助', 480, 40), ('合成(终末)之夜 甲衣vs乙空的合成节大决战', 320, 173))
+        r.home = Mock(side_effect=[home(), home()])
+        with patch('pcrscript.tasks.task_story_event.time.sleep'),                 patch('pcrscript.news.fetch_event_news', side_effect=OSError):
+            self.assertEqual(r.event_identity(), '合成(终末)之夜甲衣vs乙空的合成节大决战')
+
+    def test_boss_unlock_guide_dialogue_is_advanced(self):
+        r = CampaignClean.__new__(CampaignClean)
+        r.report, r.options = {}, {}
+        r.ui = Mock()
+        s = frame(('花凛', 263, 403), ('从这边可以挑战获得了更为强大力量的魔物。', 400, 433))
+        s.items[0].score = .802
+        s.image[394:413, 200:355] = (180, 120, 255)
+        s.image[450:495, 220:740] = (250, 250, 250)
+        self.assertTrue(r.entry_dialog(s))
+        r.ui.click.assert_called_once_with((780, 488))
+        story = frame(('菜单', 918, 60), ('从这边可以挑战获得了更为强大力量的魔物。', 400, 433))
+        story.image[:] = s.image
+        r.ui.click.reset_mock()
+        with patch('pcrscript.tasks.event_first_clear.auto_advance_result', return_value=None):
+            self.assertFalse(r.entry_dialog(story))
+        r.ui.click.assert_not_called()
 
     def test_tutorials_precede_home_recognition_and_login_receipt(self):
         pages = [
@@ -262,69 +306,6 @@ class FirstEntryTests(TestCase):
 
 
 class FirstClearTests(TestCase):
-    def test_first_clear_then_new_boss_members_read_skills_on_shared_formation(self):
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-        from pcrscript.tasks.strategy_trial import TrialFormation
-        from pcrscript.tasks.event_strategy import CharacterStatus
-        run = self.make_runner()
-        run.r.options['allow_local_trials'] = True
-        first = [CharacterStatus(f'首通角色{i}', level=100, rank=10, stars=5,
-            unique=True, unique2=False, skill_level=100, identity_verified=True) for i in range(5)]
-        formation = TrialFormation.__new__(TrialFormation)
-        formation.occupied_slots = Mock(return_value=list(range(5)))
-        formation.observed = {m.name: m for m in first}
-        formation.badges = Mock()
-        formation.badges.observe.return_value = ((True, False), None)
-        run.b.formation = formation
-        run.ui.capture = Mock(return_value=frame(('队伍编组', 480, 40)))
-        index = Mock()
-        with patch.object(formation, 'inspect_current', return_value=first), \
-                patch('pcrscript.tasks.event_first_clear.ensure_avatar_index', return_value=(index, {})):
-            run.audit_party()
-        self.assertFalse(formation.infer_costume_from_skills)
-        skills = frame(*[(name, 660, y) for name, y in [('技能甲', 220), ('技能乙', 280), ('技能丙', 340)]],
-                       *[(text, x, y) for y in (220, 280, 340) for text, x in [('等级', 815), ('100', 865)]])
-        boss = []
-        with TemporaryDirectory() as folder, \
-                patch('pcrscript.tasks.event_formation.count_stars', return_value=5), \
-                patch('pcrscript.tasks.event_formation.skill_names', return_value={
-                    'main_skill_1': '技能甲', 'main_skill_2': '技能乙'}):
-            for i in range(5):
-                name = f'首领角色{i}'
-                detail = frame(('角色详情', 480, 30), (name, 600, 80),
-                               ('100', 560, 115), ('10', 790, 115), ('技能', 680, 150))
-                ui = Mock(output=Path(folder))
-                ui.capture.side_effect = [frame(), skills, skills, skills, skills]
-                ui.wait.side_effect = [detail, skills, frame(('队伍编组', 480, 40))]
-                index.query.return_value = [name]
-                formation.ui = ui
-                actual = formation.inspect((200, 200), rectangle=(150, 150, 100, 100),
-                                           expected_name=name, verify_skills=False)
-                self.assertTrue(actual.identity_verified)
-                self.assertEqual(actual.skill_level, 100)
-                self.assertEqual(ui.click.call_args.args[0].text, '技能')
-                boss.append(actual)
-        b = EventBattles.__new__(EventBattles)
-        b.r, b.ui, b.formation = run.r, run.ui, formation
-        party = SimpleNamespace(name='合成首领队', source='https://example.com/synthetic', members=boss)
-        with patch.object(formation, 'inspect_current', return_value=boss):
-            b.audit_source_trial(party, {'order': [m.name for m in boss]}, '特别', 1)
-        self.assertEqual(len(run.r.report['source_trial_audits']), 1)
-
-    def test_first_clear_restores_inference_setting_even_when_inspection_fails(self):
-        for previous in (False, True):
-            run = self.make_runner()
-            run.r.options['allow_local_trials'] = True
-            run.ui.capture = Mock(return_value=frame(('队伍编组', 480, 40)))
-            run.b.formation = Mock(infer_costume_from_skills=previous)
-            run.b.formation.occupied_slots.return_value = list(range(5))
-            run.b.formation.inspect_current.side_effect = EventUIError('合成读取失败')
-            with patch('pcrscript.tasks.event_first_clear.ensure_avatar_index', return_value=(Mock(), {})):
-                with self.assertRaisesRegex(EventUIError, '合成读取失败'):
-                    run.audit_party()
-            self.assertIs(run.b.formation.infer_costume_from_skills, previous)
-
     def test_receipt_budget_survives_natural_and_level_up_stamina_recovery(self):
         for remaining, recovered in [(40, 0), (41, 1), (453, 413)]:
             with self.subTest(remaining=remaining):
@@ -351,11 +332,93 @@ class FirstClearTests(TestCase):
                     run.run()
             advance.assert_called_once()
 
-    def test_current_team_requires_explicit_trial_opt_in(self):
+    def test_stamina_shortage_collects_guild_house_once_then_retries(self):
+        from pcrscript.tasks.event_first_clear import StaminaShortage
+        for collected, calls in [(True, 2), (False, 2)]:
+            with self.subTest(collected=collected):
+                run = self.make_runner()
+                run.b.quest_catalog.return_value = {'活动关卡N-1': 0}
+                shortage = StaminaShortage('自动推进体力不足')
+                with patch.object(run, 'open_formation'),                         patch.object(run, 'advance', side_effect=[shortage, shortage]) as advance,                         patch.object(run, 'collect_house_stamina', return_value=collected) as house:
+                    with self.assertRaises(StaminaShortage):
+                        run.run()
+                house.assert_called_once()
+                self.assertEqual(advance.call_count, calls)
+
+    def test_opt_in_starts_without_recovery_once_after_guild_house(self):
+        from pcrscript.tasks.event_first_clear import StaminaShortage
         run = self.make_runner()
-        with self.assertRaisesRegex(EventUIError, '未允许'):
-            run.audit_party()
+        run.without_recovery = True
+        run.r.report['pending'] = []
+        run.b.quest_catalog.side_effect = [{'活动关卡N-1': 0}, {'活动关卡N-1': 0}, {'活动关卡N-1': 3}]
+        run.r.quests = Mock(return_value=frame(('4/413', 720, 25)))
+        plan = {'stamina_before': 134, 'max_cost': 160, 'result': {'spent': 130, 'cleared': 9, 'stamina_short': True}}
+        with patch.object(run, 'open_formation'),                 patch.object(run, 'advance', side_effect=[StaminaShortage('短'), plan]) as advance,                 patch.object(run, 'collect_house_stamina', return_value=False):
+            run.run()
+        self.assertEqual([c.kwargs for c in advance.call_args_list],
+                         [{'without_recovery': False}, {'without_recovery': True}])
+        self.assertIn('体力用尽', run.r.report['pending'][-1])
+        self.assertEqual(run.spent, 130)
+
+    def test_settlement_after_running_out_of_stamina_is_partial(self):
+        from pcrscript.tasks.event_first_clear import auto_advance_result
+        end = frame(('自动推进结束', 480, 148), ('体力不足，自动推进结束', 480, 238), ('确认', 480, 370),
+                    ('9', 555, 200), ('130', 677, 311))
+        result = auto_advance_result(ReplayUI([]), end)
+        self.assertTrue(result['stamina_short'])
+        self.assertEqual((result['cleared'], result['spent']), (9, 130))
+        lost = frame(('自动推进结束', 480, 148), ('战斗失败，体力不足', 480, 238), ('9', 555, 200), ('130', 677, 311))
+        with self.assertRaises(EventUIError):
+            auto_advance_result(ReplayUI([]), lost)
+
+    def test_shortage_preview_is_cancelled_without_refill(self):
+        run = self.make_runner()
+        run.ui = ReplayUI([self.plan_frame(cost='160', stamina='130'), frame(('队伍编组', 480, 40))])
+        run.ui.expect_click = Mock()
+        from pcrscript.tasks.event_first_clear import StaminaShortage
+        with patch.object(run, 'select_strategy_party', return_value=True):
+            run.ui.expect_click.side_effect = lambda *a, **k: None
+            run.ui.frames = iter([self.plan_frame(cost='160', stamina='130'), frame(('队伍编组', 480, 40))])
+            with self.assertRaises(StaminaShortage):
+                run.advance()
+        labels = [c.args[0] for c in run.ui.expect_click.call_args_list]
+        self.assertEqual(labels, ['下一步', '取消'])
+
+    def strategy_runner(self, pools):
+        run = self.make_runner()
+        run.area = '测试活动'
+        searched = []
+        def acquire(key, area, difficulty, mode):
+            searched.append((difficulty, mode))
+            run.b.source_pools[key] = pools.get((difficulty, mode), [])
+        run.b.source_pools = {}
+        run.b.acquire_boss_pool = acquire
+        run.b.formation = SimpleNamespace(observed={}, select=Mock(), avatars=None)
+        run.assets = {'cache_hit': True}
+        return run, searched
+
+    @staticmethod
+    def party(name, basis='source'):
+        return SimpleNamespace(name=name, source='https://example.invalid/'+name, build_basis=basis,
+                               members=[SimpleNamespace(name='角色'+name)], assumptions=[], declared_build={})
+
+    def test_first_clear_without_any_guide_party_never_uses_saved_team(self):
+        run, searched = self.strategy_runner({})
+        with self.assertRaisesRegex(EventUIError, '未找到可编成的本期首领攻略队伍'):
+            run.advance()
+        self.assertEqual(searched, list(__import__('pcrscript.tasks.event_first_clear', fromlist=['x']).STRATEGY_SCOPES))
         self.assertEqual(run.ui.clicks, [])
+
+    def test_first_clear_uses_hardest_fieldable_guide_and_stops_searching(self):
+        hard, easier, lower = self.party('SP+'), self.party('SP+备选'), self.party('SP')
+        run, searched = self.strategy_runner({('special_plus', 3): [hard, easier], ('special', 3): [lower]})
+        run.b.formation.select.side_effect = [(False, {'unready': ['缺少角色']}), (True, {'order': ['角色SP+备选']})]
+        with patch('pcrscript.tasks.portrait_selection.portrait_trial', return_value=None):
+            self.assertTrue(run.select_strategy_party())
+        self.assertEqual(searched, [('special_plus', 3)])
+        basis = run.r.report['first_clear_basis']
+        self.assertEqual((basis['party'], basis['scope']['difficulty'], basis['scope']['mode']), ('SP+备选', 'special_plus', 3))
+        self.assertEqual(run.rejected, {'SP+'})
 
     def test_auto_advance_leaves_combat_controls_to_game_and_checks_end_reason(self):
         for reason, succeeds in [('由于是最终关卡，自动推进结束', True), ('战斗失败，自动推进结束', False)]:
@@ -372,7 +435,7 @@ class FirstClearTests(TestCase):
             run.b.combat = SimpleNamespace(match=lambda key, screen: screen.find('菜单'))
             run.r.entry_dialog = Mock(return_value=False)
             run.r.story_dialog = Mock(return_value=False)
-            with patch.object(run, 'audit_party'), patch('pcrscript.tasks.event_first_clear.time.sleep'):
+            with patch.object(run, 'select_strategy_party', return_value=True),                     patch('pcrscript.tasks.event_first_clear.time.sleep'):
                 if succeeds:
                     self.assertIn('最终关卡', run.advance()['end_reason'])
                 else:
@@ -385,7 +448,7 @@ class FirstClearTests(TestCase):
         r = SimpleNamespace(options={'max_first_clear_stamina': budget}, report={},
                             check_deadline=Mock(), report_progress=Mock(), log=Mock(), home=Mock())
         ui = ReplayUI([])
-        b = SimpleNamespace(r=r, ui=ui, quest_catalog=Mock())
+        b = SimpleNamespace(r=r, ui=ui, quest_catalog=Mock(), strategy_area=Mock(return_value=None))
         return EventFirstClear(b)
 
     def plan_frame(self, cost='160', stamina='834', target='H-3'):

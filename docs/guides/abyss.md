@@ -6,13 +6,12 @@
 ./.venv/Scripts/python.exe -X utf8 scripts/daily/task.py abyss_push
 ```
 
-任务按火、水、风、光、暗的顺序定位地图 NEXT，读取关卡详情，获取适用来源并核对当前账号的角色身份和培养。完整来源要求不明时不会把账号现状当成攻略要求。本地试打需要显式开启 `Abyss.allow_local_trials`（默认关闭）；试打队伍和有来源的队伍会分别标记。
+任务按火、水、风、光、暗的顺序定位地图 NEXT，读取关卡详情，获取适用来源并核对当前账号的角色身份和培养。来源未声明的培养不当成攻略要求，按账号现状试打；试打队伍和有来源的队伍会分别标记。
 
 ```yaml
 Abyss:
   search_effort: normal
   source_urls: []
-  allow_local_trials: false
   max_failures_per_stage: 6
   max_repeat_failures_per_stage: 2
   max_battles: 30

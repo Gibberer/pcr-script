@@ -761,6 +761,59 @@ class AvatarTests(TestCase):
         self.assertEqual([c.kwargs['expected_name'] for c in formation.inspect.call_args_list], names)
         formation.ui.driver.input.assert_called_once_with('合成角色')
 
+    def test_member_read_earlier_this_run_is_reused_when_portrait_matches(self):
+        formation = EventFormation.__new__(EventFormation)
+        formation.ui = Mock()
+        formation.requires_declared_build = False
+        formation.occupied_slots = Mock(return_value=[])
+        formation.search_rectangles = Mock(return_value=[(60,177,100,99), (170,177,100,99)])
+        names = ['合成角色(夏日)', '合成角色(冬日)']
+        formation.avatars = Mock(query=Mock(return_value=names))
+        known = SimpleNamespace(name=names[0], identity_verified=True, observed_at=__import__('time').time())
+        stale = SimpleNamespace(name=names[1], identity_verified=True, observed_at=0)
+        formation.observed = {names[0]: known, names[1]: stale}
+        fresh = SimpleNamespace(name=names[1], identity_verified=True)
+        formation.inspect = Mock(return_value=fresh)
+        formation.inspect_current = Mock(return_value=[known, fresh])
+        formation.member_readiness = Mock(return_value=[])
+        entered = ''
+        def input_text(text):
+            nonlocal entered
+            entered = text
+        formation.ui.driver.input.side_effect = input_text
+        formation.ui.capture.side_effect = lambda **k: frame(('队伍编组',480,42),
+            ('重置',690,135), (entered or '用角色名搜索',470,135))
+        with patch('pcrscript.tasks.event_formation.time.sleep'):
+            ready, _ = formation.select(SimpleNamespace(members=[SimpleNamespace(name=n) for n in names]))
+        self.assertTrue(ready)
+        self.assertEqual([c.kwargs['expected_name'] for c in formation.inspect.call_args_list], [names[1]])
+        self.assertIs(formation.member_readiness.call_args_list[0].args[1], known)
+
+    def test_missing_version_is_remembered_for_later_candidate_parties(self):
+        from pcrscript.tasks.strategy_trial import TrialFormation
+        formation = TrialFormation.__new__(TrialFormation)
+        formation.ui = Mock()
+        formation.use_current_build = True
+        formation.occupied_slots = Mock(return_value=[])
+        formation.search_rectangles = Mock(return_value=[(60,177,100,99)])
+        formation.avatars = Mock(query=Mock(return_value=['合成角色']))
+        formation.observed = {}
+        formation.inspect = Mock(return_value=SimpleNamespace(name='合成角色', identity_verified=True))
+        formation.member_readiness = Mock(return_value=[])
+        formation.ui.capture.side_effect = lambda **k: frame(('队伍编组',480,42), ('重置',690,135), ('合成角色',470,135))
+        members = [SimpleNamespace(name='合成角色(礼服)'), SimpleNamespace(name='其他角色')]
+        with patch('pcrscript.tasks.event_formation.time.sleep'):
+            ready, details = EventFormation.select(formation, SimpleNamespace(members=members))
+        self.assertFalse(ready)
+        self.assertEqual([f['character'] for f in details['unready']], ['合成角色(礼服)'])
+        self.assertIn('合成角色(礼服)', formation.unowned)
+        searches = formation.ui.driver.input.call_count
+        inspections = formation.inspect.call_count
+        ready, details = EventFormation.select(formation, SimpleNamespace(members=members))
+        self.assertFalse(ready)
+        self.assertIn('本次运行已确认', details['unready'][0]['reasons'][0])
+        self.assertEqual((formation.ui.driver.input.call_count, formation.inspect.call_count), (searches, inspections))
+
     def test_partial_source_selection_never_opens_empty_member_slots(self):
         formation = EventFormation.__new__(EventFormation)
         current = frame(('队伍编组',480,42), ('重置',690,135))
@@ -993,6 +1046,17 @@ class AvatarTests(TestCase):
         self.assertFalse(search_text_confirmed('千歌', field('干歌', score=.7)))
         self.assertFalse(search_text_confirmed('千歌', field('干歌', x=75, y=190)))
 
+    def test_one_misread_field_glyph_is_confirmed_by_exact_result_card(self):
+        # Live 2026-11-30: field 薇奧莉特 (0.883), result card 薇奥莉特 (0.992).
+        live = frame(('队伍编组', 434, 40), ('薇奧莉特', 380, 135), ('重置', 692, 135), ('薇奥莉特', 95, 189))
+        self.assertTrue(search_text_confirmed('薇奥莉特', live, exact=True))
+        no_card = frame(('队伍编组', 434, 40), ('薇奧莉特', 380, 135))
+        self.assertFalse(search_text_confirmed('薇奥莉特', no_card, exact=True))
+        two_off = frame(('薇奧莉待', 380, 135), ('薇奥莉特', 95, 189))
+        self.assertFalse(search_text_confirmed('薇奥莉特', two_off, exact=True))
+        member_slot = frame(('薇奧莉特', 380, 135), ('薇奥莉特', 158, 406))
+        self.assertFalse(search_text_confirmed('薇奥莉特', member_slot, exact=True))
+
     def test_event_bonus_arrows_do_not_hide_cards(self):
         for number, count in ((0, 1), (2, 6)):
             image = np.zeros((540, 960, 3), np.uint8)
@@ -1120,6 +1184,27 @@ class WorkflowTests(TestCase):
         self.assertEqual(navigation_exit(listing), (32, 30))
         listing.items.extend(frame(('解锁首领战', 480, 148), ('关闭', 480, 372)).items)
         self.assertIsNone(navigation_exit(listing))
+        preview = frame(('自动推进设定', 480, 42), ('取消', 260, 480), ('不回复直接开始', 480, 480), ('回复', 700, 480))
+        self.assertEqual(navigation_exit(preview).text, '取消')
+        self.assertIsNone(navigation_exit(frame(('自动推进设定', 480, 42), ('回复', 700, 480))))
+        right_cards = frame(('活动剧情', 110, 30), ('终章', 526, 169), ('第6话', 526, 330))
+        self.assertEqual(navigation_exit(right_cards), (32, 30))
+        right_cards.items.extend(frame(('报酬确认', 480, 88), ('关闭', 480, 434)).items)
+        self.assertIsNone(navigation_exit(right_cards))
+
+    def test_entry_cancels_leftover_auto_advance_preview(self):
+        r = CampaignClean.__new__(CampaignClean)
+        r.check_deadline = Mock()
+        r.entry_dialog = Mock(return_value=False)
+        r.story_dialog = Mock(return_value=False)
+        preview = frame(('自动推进设定', 480, 42), ('取消', 260, 480), ('不回复直接开始', 480, 480), ('回复', 700, 480))
+        quests = frame(('活动关卡·首领', 150, 30), ('活动关卡N-1', 700, 220))
+        detail = frame(('活动关卡N-1', 57, 45), ('自动推进下一个关卡！', 688, 293), ('取消', 642, 455), ('挑战', 814, 455))
+        quests = frame(('活动关卡·首领', 150, 30), ('活动关卡N-1', 700, 220))
+        r.ui = ReplayUI([preview, detail, quests])
+        with patch.object(EventScreen, 'event_quests', property(lambda s: bool(s.find('活动关卡·首领')))):
+            self.assertTrue(r.enter())
+        self.assertEqual(r.ui.clicks, ['取消', '取消'])
 
     def test_quest_tab_is_reselected_when_entry_tutorial_switches_to_bosses(self):
         r = CampaignClean.__new__(CampaignClean)
@@ -1245,6 +1330,35 @@ class WorkflowTests(TestCase):
         self.assertEqual(result.outcome, "retreated")
         self.assertEqual(ui.clicks, ["btn_menu_text", "btn_giveup", "btn_giveup_blue"])
 
+    def test_global_navigation_leaves_settled_results_only_by_next(self):
+        from pcrscript.game_ui.navigation import battle_result_exit
+        phase = frame(('阶段3', 50, 33), ('伤害报告', 850, 37), ('再次挑战', 700, 489), ('下一步', 830, 485))
+        self.assertEqual(battle_result_exit(phase).text, '下一步')
+        total = frame(('伤害合计', 90, 20), ('伤害报告', 850, 37), ('下一步', 830, 485))
+        self.assertEqual(battle_result_exit(total).text, '下一步')
+        self.assertIsNone(battle_result_exit(frame(('伤害报告', 850, 37), ('下一步', 830, 485))))
+        self.assertIsNone(battle_result_exit(frame(('阶段3', 50, 33), ('再次挑战', 700, 489), ('下一步', 830, 485))))
+
+    def test_home_steps_off_phase_result_without_rechallenge(self):
+        r = CampaignClean.__new__(CampaignClean)
+        r.entry_dialog = Mock(return_value=False)
+        r.story_dialog = Mock(return_value=False)
+        result_page = frame(('阶段3', 50, 33), ('伤害报告', 850, 37), ('再次挑战', 700, 489), ('下一步', 845, 485))
+        r.ui = ReplayUI([result_page, fixture('event_home')])
+        with patch('pcrscript.tasks.task_story_event.time.sleep'):
+            self.assertTrue(r.home().event_home)
+        self.assertEqual(r.ui.clicks, ['下一步'])
+
+    def test_time_up_and_boss_kill_frames_are_not_casualties(self):
+        ending = EventCombat.battle_ending
+        self.assertTrue(ending(frame(('0:01', 800, 25), ('菜单', 900, 25), ('204167062/640000000', 607, 49))))
+        self.assertTrue(ending(frame(('80:00', 800, 25), ('菜单', 900, 25))))
+        self.assertTrue(ending(frame(('80:30', 800, 25), ('菜单', 900, 25), ('0/640000000', 637, 49))))
+        self.assertFalse(ending(frame(('0:30', 800, 25), ('菜单', 900, 25), ('583160/640000000', 637, 49))))
+        self.assertFalse(ending(frame(('1:25', 800, 25), ('菜单', 900, 25))))
+        # A damage tally or level must not read as an empty HP bar.
+        self.assertFalse(ending(frame(('0:45', 800, 25), ('0/3', 637, 49))))
+
     def test_retreat_waits_for_menu_hidden_by_combat_animation(self):
         ui = ReplayUI([frame(("0:21",900,25)), frame(("0:20",900,25)),
                        frame(("btn_menu_text",900,25)), frame(("btn_giveup",480,300)),
@@ -1368,9 +1482,23 @@ class WorkflowTests(TestCase):
             self.assertFalse(r.enter())
         self.assertEqual(r.ui.clicks, [])
 
-    def test_daily_missions_precede_exchange_and_follow_sweep(self):
+    def test_bosses_are_on_by_default_after_unlocking_stories(self):
         r = CampaignClean.__new__(CampaignClean)
         r.options = {}
+        r.report = {"pending": [], "steps": [], "battles": []}
+        r.enter = Mock(return_value=True)
+        sequence = []
+        for name in ("sweep", "stories", "memoirs", "missions", "exchange"):
+            setattr(r, name, Mock(side_effect=lambda name=name: sequence.append(name)))
+        with TemporaryDirectory() as folder, patch("pcrscript.tasks.event_battle.EventBattles") as battles:
+            battles.return_value.bosses.side_effect = lambda: sequence.append("bosses")
+            r.ui = SimpleNamespace(output=Path(folder), save=Mock())
+            self.assertEqual(r.run()["status"], "complete")
+        self.assertEqual(sequence, ["stories", "bosses", "sweep", "memoirs", "missions", "exchange"])
+
+    def test_daily_missions_precede_exchange_and_follow_sweep(self):
+        r = CampaignClean.__new__(CampaignClean)
+        r.options = {'bosses': False}
         r.report = {"pending": [], "steps": [], "battles": []}
         r.enter = Mock(return_value=True)
         r.home = Mock()
@@ -1395,6 +1523,46 @@ class WorkflowTests(TestCase):
         battles.bosses()
         battles.ui.click.assert_not_called()
         battles.ui.expect_click.assert_not_called()
+
+    def test_special_plus_search_also_uses_ex_label(self):
+        from pcrscript.tasks.strategy_sources import source_queries
+        queries = source_queries(['甲活动', '甲'], '', 'normal', kind='event', difficulty='special_plus')
+        self.assertTrue(any('EX+' in q for q in queries))
+        self.assertFalse(any('EX+' in q for q in source_queries(['甲活动', '甲'], '', 'normal', kind='event', difficulty='special')))
+
+    def test_captionless_story_movie_is_skipped_instead_of_unknown_branch(self):
+        rng = np.random.default_rng(3)
+        def movie(*items):
+            s = frame(*items)
+            s.image[:] = rng.integers(0, 255, s.image.shape, dtype=np.uint8)
+            return s
+        r = CampaignClean.__new__(CampaignClean)
+        r.check_deadline = Mock()
+        r.log = Mock()
+        r.entry_dialog = Mock(return_value=False)
+        r.story_dialog = Mock(side_effect=lambda s: bool(s.find('跳过这个视频')))
+        home = frame(('活动剧情', 800, 380))
+        home_without_marker = frame(('活动剧情', 800, 380))
+        r.home = Mock(return_value=home)
+        listing = frame(('活动剧情', 110, 30), ('第6话', 60, 135))
+        playing = [movie(('_', 480, 270)) for _ in range(20)]
+        r.ui = ReplayUI([listing, *playing, frame(('确定跳过这个视频吗', 480, 260)), home_without_marker])
+        with patch.object(EventScreen, 'notification', side_effect=[True, False]), \
+                patch.object(EventScreen, 'story_list', property(lambda s: bool(s.find('第6话')))), \
+                patch.object(EventScreen, 'event_home', property(lambda s: bool(s.find('活动剧情', (650, 280, 960, 465))))), \
+                patch('pcrscript.tasks.task_story_event.time.sleep'):
+            r.stories()
+        self.assertEqual(r.ui.clicks[0], (r.home().find('活动剧情').text))
+        self.assertIn((898, 45), r.ui.clicks)
+        self.assertLessEqual(r.ui.clicks.count((898, 45)), 6)
+
+    def test_still_textless_frames_are_not_movies(self):
+        s = frame()
+        self.assertFalse(s.silent_movie(None))
+        self.assertFalse(s.silent_movie(s.image.copy()))
+        moving = frame(('剧情梗概', 480, 140))
+        moving.image[:] = 200
+        self.assertFalse(moving.silent_movie(s.image))
 
     def test_complete_event_reads_unlocking_stories_before_bosses(self):
         r = CampaignClean.__new__(CampaignClean)

@@ -135,6 +135,18 @@ class EventScreen:
                 and float(np.mean(self.image[500:530])) < 8
                 and float(np.mean(self.image[90:450])) > 30)
 
+    def silent_movie(self, previous):
+        """Full-bleed event animation: no readable text while the picture keeps moving.
+
+        Observed 2026-11-30 (CN): an event story chains into an anime cut with
+        pastel (not black) bands, no captions and no hidden chrome in OCR.
+        """
+        if previous is None or previous.shape != self.image.shape:
+            return False
+        if any(len(re.sub(r'[\W_]', '', item.text)) >= 2 for item in self.items):
+            return False
+        return float(np.mean(cv.absdiff(self.image, previous))) > 6
+
     def battle_dialogue(self):
         """In-battle story overlay: pink speaker tab over a pale text panel."""
         if (self.find('主菜单|队伍编组|取消|确认|跳过这个剧情')

@@ -913,17 +913,6 @@ class RecollectionTests(TestCase):
             self.assertEqual(game.cleared[field.AREAS['memory']],9)
             self.assertFalse(task.state)
 
-    def test_unknown_source_settings_never_open_a_battle(self):
-        with TemporaryDirectory() as root:
-            game=Game();task=self.make_task(root,game,RecollectionFirstClear)
-            task.combat=Mock()
-            raw=source_party();raw['members'][0]['unique']['value']=None
-            with patch('pcrscript.tasks.strategy_video.acquire_strategies',return_value=dict(parties=[raw])):
-                report=task.run()
-            self.assertEqual(report['status'],'blocked')
-            task.combat.run.assert_not_called()
-            self.assertFalse(any(name=='挑战' for _,name,_ in game.clicks))
-
     def test_repeated_formation_evidence_keeps_separate_battle_directories(self):
         with TemporaryDirectory() as root:
             game=Game();task=self.make_task(root,game,RecollectionFirstClear)

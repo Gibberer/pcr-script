@@ -27,6 +27,18 @@ class TaskExecutionRecord(TypedDict):
     error: NotRequired[str]
     duration_seconds: NotRequired[float]
 
+# Party-source gates are not configurable. Every task may field a guide party
+# whose build fields the guide leaves undeclared (judged by the battle), a
+# party that a guide carries into the next phase, and member variants; an
+# event first clear may start without recovery on the stamina it holds. Old
+# config keys with these names are ignored. Event first clears still never
+# fall back to the account's saved team when no guide party exists.
+FIXED_SOURCE_POLICY = dict(
+    allow_local_trials=True, allow_phase_continuation_trials=True,
+    allow_limited_phase_continuation_trials=True, allow_party_variants=True,
+    require_source_settings=False, first_clear_without_recovery=True)
+
+
 class BaseTask(metaclass=ABCMeta):
     """Recognition-independent task contract, configuration and runtime context."""
 
@@ -40,6 +52,8 @@ class BaseTask(metaclass=ABCMeta):
         config = getattr(self.robot, 'task_config', {})
         legacy = getattr(self.robot, self.config_attribute, {}) if self.config_attribute else {}
         options = copy.deepcopy(config.get(self.config_section, legacy) if self.config_section else legacy)
+        if isinstance(options, dict):
+            options.update(FIXED_SOURCE_POLICY)
         output = getattr(self.robot, '_task_output', None)
         if output is not None:
             options['output'] = str(output)

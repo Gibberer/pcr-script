@@ -69,7 +69,7 @@ DESCRIPTIONS = {
     'recollection': '领取普通追忆战的累计报酬，按本次上限扫荡追忆战·霸各领域已通关的最高层；核对扫荡券与挑战次数，不挑战未通关层。日程表能领取普通报酬，但不支持追忆战·霸扫荡。',
     'recollection_first_clear': '尽力推进记忆领域和追忆战·霸已解锁领域。程序获取对应层攻略、核对五人身份与培养后有限挑战；已完成层跳过，次数耗尽或来源、装备未知时保留进度。可选分配现有特别装备；不购买资源、重置次数或培养角色。',
     'get_gift': '从首页礼物箱领取邮件与赠礼，不是任务页面的成就/每日任务领奖。可选择暂不领取体力。特别装备满仓时按配置使用游戏已有自动分解规则释放空间；其他持有上限会停止并报告。',
-    'campaign_clean': '统一处理联动讨伐、复刻和剧情活动，各类型分别核验开放状态并使用独立预算、攻略与消费记录。Activities.types选择类型，Activities.options按类型配置；也兼容原有StoryEvent、RevivalEvent、CollaborationRaid配置段。联动默认免费首通、最多99张现有讨伐券及200批现有奖励券兑换；奖池全部抽空才切换。剧情首通默认关闭。未核账时停止其余活动类型。',
+    'campaign_clean': '统一处理联动讨伐、复刻和剧情活动，各类型分别核验开放状态并使用独立预算、攻略与消费记录。Activities.types选择类型，Activities.options按类型配置；也兼容原有StoryEvent、RevivalEvent、CollaborationRaid配置段。联动默认免费首通、最多99张现有讨伐券及200批现有奖励券兑换；奖池全部抽空才切换。剧情首通默认关闭；未通关首领默认用本期攻略挑战，已通关的难度不再重打。未核账时停止其余活动类型。',
     'revival_event_once': '检查当期复刻活动并按完成回执跳过已完成内容。未完成时根据布局和配置处理关卡、首领与奖励；开战依赖有效队伍方案及培养核验。',
     'tohomepage': '手动返回游戏首页。普通任务已自动处理首页前置条件，无需在配置中穿插此项。可调整首页按钮坐标和等待超时。',
     'free_gacha': '进行活动免费十连，可选择抽取所有累积次数。按配置执行时会根据活动情报筛选；单独执行前需确认活动可用。',
@@ -87,7 +87,7 @@ DESCRIPTIONS = {
     'luna_tower_clean': '按当前露娜塔区域检查回廊定义；改版后无回廊时明确跳过，不执行旧坐标扫荡。',
     'luna_tower_climb': '从冒险→特别关卡进入露娜之塔，使用当前楼层游戏通关队伍，按头像核对五人身份，自动调配已有特别装备后先模拟，模拟获胜才沿用同一配装实战。按LunaTower配置的目标层、楼层及候选预算推进，不培养、重置或回复角色；特别挑战不在普通爬塔范围。',
     'team_battle': '团队战开放期间，在扫荡后使用现有挑战次数。优先选择满血且可连续击杀的首领；高级推荐队伍必须五人齐全并装备特别装备，每次实战前先通过模拟战。不会购买体力或重置次数。',
-    'clear_campaign_first_time': '核对保存队伍并按 StoryEvent.max_first_clear_stamina 上限自动推进普通、困难关卡，随后扫荡和领奖。需允许 allow_local_trials；首领由 bosses 独立控制。',
+    'clear_campaign_first_time': '用本期最高难度、可编成的首领攻略队伍，按 StoryEvent.max_first_clear_stamina 上限自动推进普通、困难关卡，随后扫荡和领奖；没有攻略时不开战。首领由 bosses 控制，默认开启。',
 }
 
 
@@ -255,6 +255,10 @@ def config_data(config: dict[str, Any], digest: str, path: Path | None = None) -
     saved = task_plan(tasks, path)
     saved = [r for r in saved if r['name'] != 'tohomepage' or r['args']]
     options = {k: v for k, v in config.items() if k not in ('Accounts', 'Task', 'Desktop')}
+    from pcrscript.tasks.base import FIXED_SOURCE_POLICY
+    # Retired source gates: hide them in the editor so a save drops them.
+    options = {k: ({key: value for key, value in v.items() if key not in FIXED_SOURCE_POLICY}
+                   if isinstance(v, dict) else v) for k, v in options.items()}
     if isinstance(options.get('AbyssSubjugation'), dict):
         from pcrscript.tasks.task_abyss_subjugation import migrate_options
         options['AbyssSubjugation'] = migrate_options(options['AbyssSubjugation'])

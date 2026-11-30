@@ -122,6 +122,10 @@ class ResumeUnsafe(BaseException):
     """Must escape legacy catch-and-continue handlers before any stale click."""
 
 
+class ReportExit(SystemExit):
+    """Exit code chosen from a printed business report, not a crash."""
+
+
 class RunCancelled(BaseException):
     """Cooperative cancellation must escape task-level exception handlers."""
 
@@ -338,7 +342,8 @@ class RunSession:
         self.stop.set()
         self.thread.join(timeout=2)
         try:
-            if error is not None and not isinstance(error, RunCancelled) and not (isinstance(error, SystemExit) and error.code in (None, 0)):
+            if (error is not None and not isinstance(error, (RunCancelled, ReportExit))
+                    and not (isinstance(error, SystemExit) and error.code in (None, 0))):
                 self.incident('uncaught exception', error)
             self.state = 'cancelled' if isinstance(error, RunCancelled) else ('failed' if self.errors else 'finished')
             self.event('end', state=self.state)
