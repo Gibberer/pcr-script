@@ -16,7 +16,7 @@ import numpy as np
 from pcrscript import Robot
 from pcrscript.constants import SERVER_TIMEZONE
 from pcrscript.game_ui import abyss_subjugation as field
-from pcrscript.game_ui.screen import EventUIError, TextBox, normalized
+from pcrscript.game_ui.screen import EventScreen, EventUIError, TextBox, normalized
 from pcrscript.tasks import AbyssSubjugation, Event, EventNews
 from pcrscript.tasks.event_battle import BattleResult
 from pcrscript.tasks.event_strategy import CharacterStatus, EventParty, MemberRequirement
@@ -41,6 +41,9 @@ def party():
 
 
 class BossSignatureTests(TestCase):
+    def test_boss_name_drops_an_ocr_comma_before_the_level(self):
+        self.assertEqual(field.boss_name(screen(('冰霜魔狼，等级：200', 400, 233))), '冰霜魔狼')
+
     def test_long_boss_name_keeps_adjacent_level_in_the_info_row(self):
         s=screen(('合成首领(多部位)',440,233),('等级.100',560,233),('弱点',630,233))
         ui=Mock()
@@ -150,11 +153,14 @@ class Game:
             rows = [(d, y) for d, y in rows if 75 <= y <= 399]
             locked = [(d, y) for d, y in rows if d != '普通'
                       and (self.index, field.BOSS_DIFFICULTIES[field.BOSS_DIFFICULTIES.index(d)-1]) not in self.boss_clears]
-            return screen(('首领难度选择', 480, 42), ('关闭', 480, 480),
+            frame = screen(('首领难度选择', 480, 42), ('关闭', 480, 480),
                 *[(d, 476, y) for d, y in rows],
                 *[('通关', 306, y-30) for d, y in rows if (self.index, d) in self.boss_clears],
                 ('讨伐委托证', 333, 430), (str(self.tickets), 683, 430),
                 yellow=[(260, y-38, 299, y+5) for _, y in locked])
+            for _, y in locked:
+                frame.image[y-8:y+8, 536:544] = (164, 178, 197)
+            return frame
         if self.page == 'boss':
             q = '使用'+str(self.quantity)+'张'
             cleared = (self.index, self.difficulty) in self.boss_clears
@@ -332,6 +338,21 @@ class Game:
             raise AssertionError('wrong synthetic party')
 
 class SubjugationTests(TestCase):
+    def test_character_story_after_win_is_skipped_by_its_icon(self):
+        task = object.__new__(AbyssSubjugation)
+        task.ui = Mock()
+        icon = cv.imread('images/btn_skip.png')
+        story = screen(('真没想到还能再次来到这个世界呢', 400, 430))
+        story.image[:] = 0
+        story.image[19:19+icon.shape[0], 865:865+icon.shape[1]] = icon
+        self.assertTrue(task.story_dialog(story))
+        self.assertEqual(task.ui.click.call_args.args[0], (898.5, 42.0))
+        task.ui.reset_mock()
+        paused = screen(('真没想到还能再次来到这个世界呢', 400, 430), ('进行中战斗', 320, 130))
+        paused.image[:] = story.image
+        self.assertFalse(task.story_dialog(paused))
+        task.ui.click.assert_not_called()
+
     def test_boss_sweep_costs_accept_the_upper_row_and_sweep_ticket_label(self):
         for label, query, y in (('消耗讨伐委托证', '消耗讨伐委托证', 243),
                                 ('消耗扫荡券', '消耗券', 270)):
@@ -703,6 +724,45 @@ class SubjugationTests(TestCase):
         task.ui.click.assert_called_once()
         self.assertEqual(task.ui.click.call_args.args[0].text, '取消')
 
+    def test_reopened_selector_of_the_same_boss_is_reused_without_a_card_tap(self):
+        game = Game()
+        game.page, game.kind, game.index, game.selector_scroll = 'selector', 'boss', 1, 0
+        task = self.task(game)
+        task._selector_index = 1
+        detail = task.boss_detail(1, '普通')
+        self.assertTrue(field.boss_detail(detail))
+        self.assertEqual([c[1] for c in game.clicks], ['普通'])
+
+    def test_selector_lock_needs_a_dimmed_row_not_only_gold_artwork(self):
+        game = Game()
+        game.page = 'selector'
+        frame = game.capture()
+        normal = field.selector_difficulty(frame, '普通')
+        hard = field.selector_difficulty(frame, '困难')
+        y = normal.center[1]
+        # Sunset artwork in the padlock corner of the open Normal row.
+        frame.image[y-38:y+5, 260:300] = (40, 200, 250)
+        self.assertFalse(field.selector_locked(frame, normal))
+        self.assertTrue(field.selector_locked(frame, hard))
+
+    def test_selector_reopened_after_first_clear_retries_its_ignored_close(self):
+        game = Game()
+        game.page = 'selector'
+        selector = game.capture()
+        game.page = 'home'
+        ready = game.capture()
+        task = self.task(game)
+        task.ui.click = Mock()
+        # The first tap lands during the opening animation and is ignored.
+        task.ui.capture = Mock(side_effect=lambda: selector if task.ui.click.call_count < 2 else ready)
+        clock = [0.0]
+        with patch('pcrscript.tasks.task_abyss_subjugation.time') as fake:
+            fake.monotonic.side_effect = lambda: clock[0]
+            fake.sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0]+seconds+1)
+            fake.time.return_value = NOW.timestamp()
+            self.assertIs(task.enter(), ready)
+        self.assertEqual([c.args[0].text for c in task.ui.click.call_args_list], ['关闭', '关闭'])
+
     def test_daily_entry_leaves_expedition_or_maze_before_subjugation(self):
         from dawn_labyrinth_fixtures import catalogue, guild, home
         expedition = screen(('探险',90,30),('菜单',852,53),
@@ -821,6 +881,29 @@ class SubjugationTests(TestCase):
         task.event = EVENT
         self.assertFalse(task.boss_cleared(game.capture(), 0, '普通'))
         self.assertNotIn('boss_clears', task.state)
+
+    def test_partial_health_with_disabled_sweep_is_uncleared_when_the_balance_is_unread(self):
+        game = Game()
+        game.page, game.tickets = 'boss', 1
+        game.damage_records[(0, '普通')] = 33000000
+        game.health[(0, '普通')] = 47000000
+        detail = game.capture()
+        detail.items = [i for i in detail.items if i.text != '1']
+        cv.rectangle(detail.image, (680, 350), (842, 403), (190, 123, 65), -1)
+        ui = Mock(number=lambda s, roi: None if roi == (816, 414, 880, 439) else s.number(roi),
+                  number_crop=Mock(return_value=None), read_region=lambda s, roi, classify=True: s)
+        self.assertIsNone(field.tickets(ui, detail))
+        self.assertFalse(field.cleared_boss(ui, detail))
+
+    def test_lone_ticket_digit_is_reread_from_a_crop_fitted_to_its_pixels(self):
+        image = np.full((540, 960, 3), 255, np.uint8)
+        image[421:432, 867:870] = 60
+        ui = Mock(number=Mock(return_value=None), number_crop=Mock(return_value=1))
+        s = EventScreen(image, [])
+        self.assertEqual(field.tight_number(ui, s, (816, 414, 880, 439)), 1)
+        ui.number_crop.assert_called_once_with(s, (859, 414, 878, 439))
+        self.assertIsNone(field.tight_number(ui, EventScreen(np.full((540, 960, 3), 255, np.uint8), []),
+                                             (816, 414, 880, 439)))
 
     def test_dark_blue_disabled_boss_sweep_cannot_authorize_a_clear(self):
         game = Game()
@@ -1410,6 +1493,8 @@ class SubjugationTests(TestCase):
         self.assertEqual(game.attempts, dict.fromkeys(field.DIFFICULTIES, 4))
         self.assertNotIn('pending', task.state)
         self.assertEqual(len(report['unspent_actions']), 1)
+        # A casualty never forfeits an outpost; only the settled loss counts.
+        self.assertTrue(game.allowed_deaths and all(d == 4 for d in game.allowed_deaths))
 
     def test_missing_damage_and_disabled_sweep_never_imply_clear_or_strategy(self):
         game = Game()

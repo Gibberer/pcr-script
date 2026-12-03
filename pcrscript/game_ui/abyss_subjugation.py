@@ -192,11 +192,20 @@ def selector_cleared(s, item):
     return bool(s.find('通关', (260, y-50, 340, y-5), exact=True))
 
 
+def selector_dimmed(s, item):
+    """A locked row is greyed: the blank panel right of its label is
+    (197,178,164) instead of pure white (2026-12-03 CN, both selectors)."""
+    y = item.center[1]
+    return float(s.image[y-8:y+8, 536:544].mean()) < 225
+
+
 def selector_locked(s, item):
     if selector_cleared(s, item):
         return False
     y = item.center[1]
-    return yellow(s, (260, y-38, 300, y+5))
+    # The gold padlock alone is ambiguous: sunset-coloured boss artwork fills
+    # the same corner of an open row (2026-12-03 CN, second boss Normal).
+    return yellow(s, (260, y-38, 300, y+5)) and selector_dimmed(s, item)
 
 
 def mode(s):
@@ -249,8 +258,24 @@ def tickets(ui, s):
                 return before
         # Keep the full width for multi-digit balances, but trim vertical
         # padding so an isolated small digit is recognized with confidence.
-        return ui.number(s, (816, 414, 880, 439))
+        value = ui.number(s, (816, 414, 880, 439))
+        return value if value is not None else tight_number(ui, s, (816, 414, 880, 439))
     return None
+
+
+def tight_number(ui, s, roi):
+    """Read dark digits on a light panel from a crop fitted to the digits.
+
+    A lone thin "1" (observed: boss detail ticket balance 1) is missed in the
+    wide right-aligned field but read confidently once the crop hugs it.
+    """
+    x1, y1, x2, y2 = roi
+    dark = cv.cvtColor(s.image[y1:y2, x1:x2], cv.COLOR_BGR2GRAY) < 120
+    columns, rows = np.where(dark.any(axis=0))[0], np.where(dark.any(axis=1))[0]
+    if not len(columns) or not len(rows):
+        return None
+    return ui.number_crop(s, (max(0, x1+columns[0]-8), max(0, y1+rows[0]-7),
+                              x1+columns[-1]+9, y1+rows[-1]+8))
 
 
 def preview_balance(text, amount):
@@ -288,9 +313,12 @@ def boss_health(ui, s):
     return fraction(local, (499, 260, 703, 285))
 
 
+# OCR can join the name and level with a comma (observed 冰霜魔狼，等级：200).
+NAME_LEVEL = re.compile(r'(.{2,30}?)[,，、]?(?:等级[.．:：]?|Lv\.?)([1-9]\d*)', re.I)
+
+
 def boss_name(s):
-    text = normalized(s.text((275, 217, 550, 249)))
-    match = re.fullmatch(r'(.{2,30}?)(?:等级[.．:：]?|Lv\.?)([1-9]\d*)', text, re.I)
+    match = NAME_LEVEL.fullmatch(normalized(s.text((275, 217, 550, 249))))
     return match[1] if match else None
 
 
@@ -305,7 +333,7 @@ def boss_signature(ui, s):
         if not rows or any(t.score < .95 for t in rows):
             return None
         text = normalized(''.join(t.text for t in sorted(rows, key=lambda t: t.center[0])))
-        return re.fullmatch(r'(.{2,30}?)(?:等级[.．:：]?|Lv\.?)([1-9]\d*)', text, re.I)
+        return NAME_LEVEL.fullmatch(text)
     match = identity(labels)
     if match is None:
         local = ui.read_region(s, (275, 215, 690, 253), classify=False)
@@ -344,6 +372,11 @@ def cleared_boss(ui, s):
         amount, owned = quantity(s), tickets(ui, s)
         skips = ui.number(s, (765, 295, 837, 327))
         if amount is not None and owned is not None and skips is not None and owned >= amount and skips >= amount:
+            return False
+        # A kill restores full HP; a recorded damage with HP still partly
+        # down and the sweep disabled is the documented not-yet-killed state.
+        health = boss_health(ui, s)
+        if sweep_enabled(s) is False and health is not None and 0 < health[0] < health[1]:
             return False
         return None
     dash = s.find('[-—]', (875, 320, 925, 350), exact=True)

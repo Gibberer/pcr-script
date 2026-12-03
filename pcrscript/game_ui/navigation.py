@@ -1,6 +1,29 @@
 """Non-consuming exits shared by independent task entry flows."""
 
 
+def character_story_skip(ui, screen) -> bool:
+    """Skip a character story that a clear or win opens before the result.
+
+    Observed after deep-area clears and an abyss-subjugation outpost win
+    (2026-12-03 CN, love-plaza scene). Require the dialogue text with the
+    top-right skip icon, or a named skip confirmation; never dismiss an
+    arbitrary popup by its button color."""
+    from ..templates import ImageTemplate
+    if screen.find('剧情梗概|跳过这个剧情|跳过剧情吗|跳过这个视频'):
+        button = screen.find('跳过', (460, 300, 720, 500), exact=True)
+        if button:
+            ui.click(button)
+            return True
+        return False
+    if (screen.find('.+', (190, 395, 770, 500))
+            and not screen.find('进行中战斗|战斗胜利|战斗失败|深域关卡|队伍编组')
+            and (button := ImageTemplate('btn_skip', threshold=.93,
+                                         roi=(850, 0, 950, 80)).match(screen.image))):
+        ui.click(button)
+        return True
+    return False
+
+
 def exploration_list_exit(screen):
     title = screen.find('探险队伍一览', (250, 15, 710, 65), exact=True)
     close = screen.find('关闭', (350, 440, 615, 520), exact=True)
