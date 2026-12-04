@@ -375,8 +375,12 @@ def cleared_boss(ui, s):
             return False
         # A kill restores full HP; a recorded damage with HP still partly
         # down and the sweep disabled is the documented not-yet-killed state.
+        # A cleared tier's sweep also leaves HP partly down (2026-12-04), so
+        # require the unclaimed first-clear reward badge, not 已完成.
         health = boss_health(ui, s)
-        if sweep_enabled(s) is False and health is not None and 0 < health[0] < health[1]:
+        if (sweep_enabled(s) is False and health is not None and 0 < health[0] < health[1]
+                and s.find('初次通关', (140, 395, 580, 470), exact=True)
+                and not s.find('已完成', (140, 395, 580, 470), exact=True)):
             return False
         return None
     dash = s.find('[-—]', (875, 320, 925, 350), exact=True)

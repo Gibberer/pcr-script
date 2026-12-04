@@ -733,6 +733,22 @@ class SubjugationTests(TestCase):
         self.assertTrue(field.boss_detail(detail))
         self.assertEqual([c[1] for c in game.clicks], ['普通'])
 
+    def test_detail_returned_to_after_a_battle_is_reused_only_for_the_recorded_boss(self):
+        game = Game()
+        game.page, game.kind, game.index, game.difficulty, game.tickets = 'boss', 'boss', 1, '普通', 3
+        task = self.task(game)
+        task._selector_index = 1
+        name = field.boss_name(game.capture())
+        self.assertIsNotNone(name)
+        task.report['bosses']['1:普通'] = dict(name=name)
+        self.assertTrue(field.boss_detail(task.boss_detail(1, '普通')))
+        self.assertNotIn('首领', [c[1] for c in game.clicks])
+        self.assertNotIn('取消', [c[1] for c in game.clicks])
+        # A different recorded identity must leave through the activity home.
+        task.report['bosses']['1:普通'] = dict(name='其他首领')
+        task.boss_detail(1, '普通')
+        self.assertIn('取消', [c[1] for c in game.clicks])
+
     def test_selector_lock_needs_a_dimmed_row_not_only_gold_artwork(self):
         game = Game()
         game.page = 'selector'
@@ -882,7 +898,7 @@ class SubjugationTests(TestCase):
         self.assertFalse(task.boss_cleared(game.capture(), 0, '普通'))
         self.assertNotIn('boss_clears', task.state)
 
-    def test_partial_health_with_disabled_sweep_is_uncleared_when_the_balance_is_unread(self):
+    def test_partial_health_is_uncleared_only_under_an_unclaimed_first_clear_badge(self):
         game = Game()
         game.page, game.tickets = 'boss', 1
         game.damage_records[(0, '普通')] = 33000000
@@ -893,7 +909,14 @@ class SubjugationTests(TestCase):
         ui = Mock(number=lambda s, roi: None if roi == (816, 414, 880, 439) else s.number(roi),
                   number_crop=Mock(return_value=None), read_region=lambda s, roi, classify=True: s)
         self.assertIsNone(field.tickets(ui, detail))
+        # Without the first-clear badge the partial HP may be a cleared
+        # tier's sweep, so the field stays unknown.
+        self.assertIsNone(field.cleared_boss(ui, detail))
+        badge = TextBox('初次通关', 1, [[160, 410], [220, 410], [220, 428], [160, 428]])
+        detail.items.append(badge)
         self.assertFalse(field.cleared_boss(ui, detail))
+        detail.items[-1] = TextBox('已完成', 1, [[160, 442], [220, 442], [220, 460], [160, 460]])
+        self.assertIsNone(field.cleared_boss(ui, detail))
 
     def test_lone_ticket_digit_is_reread_from_a_crop_fitted_to_its_pixels(self):
         image = np.full((540, 960, 3), 255, np.uint8)

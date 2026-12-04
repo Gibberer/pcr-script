@@ -160,6 +160,10 @@ class GetQuestReward(BaseTask):
     def quest(self):
         return self.ui.wait(lambda s: s.find("任务", (45, 0, 150, 58), exact=True)
                             and not s.find("收取报酬|收取完成|持有上限", (230, 15, 730, 170), exact=True)
+                            # After a receipt closes, the list and the button
+                            # stay stale under this overlay (observed 2026-12-04);
+                            # a claim tapped then is swallowed with no receipt.
+                            and not s.find("正在进行数据连接|连接中|加载中")
                             and all(s.find(name, (300, 7, 800, 46), exact=True)
                                     for name in self.TABS), "任务页面")
 

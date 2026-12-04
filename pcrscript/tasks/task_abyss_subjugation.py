@@ -289,11 +289,17 @@ class AbyssSubjugation(TimeLimitTask):
             return field.boss_selector(frame) or (field.boss_detail(frame)
                                                   and field.difficulty(frame, self.ui) == difficulty)
         s = self.capture()
+        same_boss = getattr(self, '_selector_index', None) == index and not self.state.get('pending')
+        # A boss battle returns straight to that boss's detail (2026-12-04
+        # CN). Reuse it when its tier and recorded name match instead of
+        # leaving through home and the selector (about 12 s per pass).
+        known = self.report['bosses'].get(str(index)+':'+difficulty, {}).get('name')
+        reuse_detail = (same_boss and known and field.boss_detail(s)
+                        and field.difficulty(s, self.ui) == difficulty and field.boss_name(s) == known)
         # Leaving a boss detail or battle reopens that boss's selector by
         # itself (2026-12-03 CN). Reuse it for the same boss instead of
         # closing it and tapping the card during the closing animation.
-        if not (field.boss_selector(s) and getattr(self, '_selector_index', None) == index
-                and not self.state.get('pending')):
+        if not reuse_detail and not (field.boss_selector(s) and same_boss):
             s = self.enter()
             if s is None:
                 raise SubjugationBlocked('活动入口不可用')
