@@ -195,6 +195,14 @@ class DawnLabyrinth(BaseTask):
             outcome = 'recovered_sweep'
             self.report['spent'] += pending['cost']
             self.report['sweeps'] += 1
+        elif (pending.get('catalogue') is True and pending.get('submitted') is False
+                and pending.get('submission_tracked') is True
+                and not pending.get('receipt') and not pending.get('result_evidence')):
+            # The guild-list button only opens the final confirmation; that
+            # confirmation replaces this record (submitted=True) before its
+            # own spending tap. A list-stage record therefore spent nothing,
+            # whatever passes have regenerated since (stuck 2026-11-26..12-05).
+            outcome = 'cancelled_catalogue_preview'
         else:
             raise SweepBlocked('上次迷宫跳过的回执或通行证余额尚未核对，未重复消费或领取奖励')
         self.report['history'].append(dict(self.report.pop('pending_spend'), outcome=outcome,

@@ -145,6 +145,35 @@ class StarBudgetTests(TestCase):
         self.assertTrue(star_confirmation_ready(screen,150))
         self.assertFalse(star_confirmation_ready(screen,120))
 
+    def test_shop_search_commits_android_edit_strip_before_the_bottom_bar(self):
+        from pcrscript.game_ui.character_stars import buy_from_open_shop
+        def frame(*rows):
+            return EventScreen(np.zeros((540,960,3),np.uint8),[
+                TextBox(text,1,[[x-8,y-8],[x+8,y-8],[x+8,y+8],[x-8,y+8]]) for text,x,y in rows])
+        strip=frame(('商店',100,30),('纯',30,488),('确定',878,488))
+        shop=frame(('商店',100,30))
+        ui=Mock()
+        ui.capture.side_effect=lambda ocr=True:strip if ui.click.call_count<3 else shop
+        with patch('pcrscript.run_session.clock.sleep'), \
+                self.assertRaisesRegex(EventUIError,'未唯一匹配'):
+            buy_from_open_shop(ui,'纯(夏日)',85,{'purchases':[]},lambda:None)
+        clicks=[getattr(c.args[0],'text',c.args[0]) for c in ui.click.call_args_list]
+        self.assertEqual(clicks,[(748,438),(510,438),'确定',(210,440)])
+
+    def test_excess_recipe_warning_continues_only_the_planned_batch(self):
+        from pcrscript.game_ui.character_stars import excess_purchase_button
+        def frame(amount='20'):
+            rows=[('购买确认',480,147),('购买数超过了特定强化所需的数量。',475,187),('要继续购买吗？',477,204),
+                  ('记忆碎片购买数量',343,242),(amount,678,242),('所需数',314,272),('60',461,271),
+                  ('持有数',526,272),('10469',666,270),('超过制作专用装备1所需的数量。',480,315),
+                  ('取消',335,371),('购买10个',480,372),('继续购买',626,372)]
+            return EventScreen(np.zeros((540,960,3),np.uint8),[
+                TextBox(text,1,[[x-8,y-8],[x+8,y-8],[x+8,y+8],[x-8,y+8]]) for text,x,y in rows])
+        self.assertEqual(excess_purchase_button(frame(),20,60,10469).text,'继续购买')
+        with self.assertRaisesRegex(EventUIError,'不符'):
+            excess_purchase_button(frame('10'),20,60,10469)
+        self.assertIsNone(excess_purchase_button(EventScreen(np.zeros((540,960,3),np.uint8),[]),20,60,10469))
+
     def test_purchase_requires_matching_item_and_two_balance_deltas(self):
         entries=[('购买完毕',480,147),('消耗女神的秘石×555',480,205),
                  ('购买了静流（情人节）的记忆碎片×111。',480,225),

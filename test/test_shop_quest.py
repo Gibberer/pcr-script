@@ -177,6 +177,19 @@ class ShopQuestTests(unittest.TestCase):
         task.ui.wait.side_effect = wait
         self.assertIs(task.quest(),page)
 
+    def test_stale_list_under_data_connection_is_not_a_settled_task_page(self):
+        tabs = (('任务',80,30),('每日',385,26),('普通',540,26),('称号',705,26),('全部收取',840,440))
+        loading = screen(*tabs, ('正在进行数据连接',480,270))
+        page = screen(*tabs)
+        task = GetQuestReward.__new__(GetQuestReward)
+        task.ui = Mock()
+        def wait(predicate, *args, **kwargs):
+            self.assertFalse(predicate(loading))
+            self.assertTrue(predicate(page))
+            return page
+        task.ui.wait.side_effect = wait
+        self.assertIs(task.quest(),page)
+
     def test_mission_description_does_not_count_as_a_receipt_heading(self):
         page = screen(('任务',80,30),('每日',385,26),('普通',540,26),('称号',705,26),
                       ('收取报酬10次吧',480,100))

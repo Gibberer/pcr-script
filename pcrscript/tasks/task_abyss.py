@@ -278,22 +278,9 @@ class AbyssPush(BaseTask):
         atomic_json(self.ui.output/'report.json', self.report)
 
     def story_dialog(self, screen: EventScreen) -> bool:
-        # Deep-area clears can open a character story before returning to the
-        # map. Require its observed top-right skip control or a named skip
-        # confirmation; never dismiss an arbitrary popup by its button color.
-        if screen.find('剧情梗概|跳过这个剧情|跳过剧情吗|跳过这个视频'):
-            button = screen.find('跳过', (460, 300, 720, 500), exact=True)
-            if button:
-                self.ui.click(button)
-                return True
-            return False
-        if (screen.find('.+', (190, 395, 770, 500))
-                and not screen.find('进行中战斗|战斗胜利|战斗失败|深域关卡|队伍编组')
-                and (button := ImageTemplate('btn_skip', threshold=.93,
-                                             roi=(850, 0, 950, 80)).match(screen.image))):
-            self.ui.click(button)
-            return True
-        return False
+        # Deep-area clears can open a character story before returning to the map.
+        from ..game_ui.navigation import character_story_skip
+        return character_story_skip(self.ui, screen)
 
     def login_bonus_dialog(self, screen: EventScreen) -> bool:
         # On the first login of the day, the bonus card can appear before the

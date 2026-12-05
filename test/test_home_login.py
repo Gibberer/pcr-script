@@ -17,12 +17,18 @@ from pcrscript.tasks import EventNews, NormalGacha
 
 class LoginStampTests(TestCase):
     def test_sdk_loading_logo_is_not_an_unusable_login_form(self):
-        observed=screen(('bilibili游戏',480,220),('加载中...',820,490))
-        fallback=Mock();action=TaskPageNavigation(fallback)
-        action.ui=Mock(observe=Mock(return_value=observed))
-        action.do(observed.image,Mock())
-        action.ui.click.assert_not_called()
-        fallback.bindTask.assert_not_called()
+        for observed in (screen(('bilibili游戏',480,220),('加载中...',820,490)),
+                         screen(('bilibili游戏',480,270))):
+            fallback=Mock();action=TaskPageNavigation(fallback)
+            action.ui=Mock(observe=Mock(return_value=observed))
+            action.do(observed.image,Mock())
+            action.ui.click.assert_not_called()
+            fallback.bindTask.assert_not_called()
+        # The logo beside a credential form still stops automatic clicks.
+        form=screen(('bilibili游戏',480,90),('请输入手机号',480,240))
+        action=TaskPageNavigation(Mock());action.ui=Mock(observe=Mock(return_value=form))
+        with self.assertRaisesRegex(EventUIError,'登录窗口'):
+            action.do(form.image,Mock())
 
     def test_exploration_list_closes_without_retreating_or_shortening_time(self):
         observed=screen(('探险队伍一览',480,42),('撤退',620,165),

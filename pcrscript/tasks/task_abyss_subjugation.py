@@ -112,6 +112,7 @@ class AbyssSubjugation(TimeLimitTask):
         self.guide_streams = {}
         self.inspected_sources = {}
         self.boss_unlocks = {}
+        self._selector_index = None
         self.cultivated = set()
         self.failed_boss_teams = {}
         self._battle_samples = []
@@ -159,6 +160,7 @@ class AbyssSubjugation(TimeLimitTask):
 
     def enter(self):
         adventure_requested = activity_requested = False
+        list_closes = 0
         for _ in range(45):
             s = self.capture()
             if field.sweep_confirmation(s):
@@ -187,9 +189,19 @@ class AbyssSubjugation(TimeLimitTask):
             elif s.find('角色详情', (300, 0, 650, 70), exact=True):
                 self.click(s, self.formation.detail_close_pattern, (320, 450, 650, 515))
             elif field.saved_teams(s) or field.boss_selector(s):
+                # A boss first clear reopens the selector on return; a click
+                # during its opening animation is ignored (2026-12-03). Closing
+                # spends nothing, so re-observe and retry a bounded number of times.
+                list_closes += 1
+                if list_closes > 3:
+                    self.ui.save('timeout_关闭队伍或难度列表', s)
+                    raise SubjugationBlocked('关闭队伍或难度列表无响应；未重复提交')
                 self.click(s, '关闭', (360, 445, 620, 515))
-                self.wait(lambda frame: not frame.find('我的队伍一览|首领难度选择', (280, 15, 700, 70), exact=True),
-                          '关闭队伍或难度列表', timeout=10)
+                try:
+                    self.wait(lambda frame: not frame.find('我的队伍一览|首领难度选择', (280, 15, 700, 70), exact=True),
+                              '关闭队伍或难度列表', timeout=3)
+                except SubjugationBlocked:
+                    continue
             elif field.formation(s):
                 self.click(s, '取消', (635, 415, 785, 500))
                 self.wait(lambda frame: not frame.find('队伍编组', (300, 15, 650, 70), exact=True),
@@ -273,13 +285,40 @@ class AbyssSubjugation(TimeLimitTask):
         return s
 
     def boss_detail(self, index, difficulty, *, simulation=False):
-        s = self.enter()
-        if s is None:
-            raise SubjugationBlocked('活动入口不可用')
-        rows = sorted(s.all('首领', (350, 295, 905, 380)), key=lambda r: r.center[0])
-        self.ui.click(rows[index])
-        s = self.wait(lambda frame: field.boss_selector(frame) or (field.boss_detail(frame)
-                      and field.difficulty(frame, self.ui) == difficulty), '首领入口')
+        def entered(frame):
+            return field.boss_selector(frame) or (field.boss_detail(frame)
+                                                  and field.difficulty(frame, self.ui) == difficulty)
+        s = self.capture()
+        same_boss = getattr(self, '_selector_index', None) == index and not self.state.get('pending')
+        # A boss battle returns straight to that boss's detail (2026-12-04
+        # CN). Reuse it when its tier and recorded name match instead of
+        # leaving through home and the selector (about 12 s per pass).
+        known = self.report['bosses'].get(str(index)+':'+difficulty, {}).get('name')
+        reuse_detail = (same_boss and known and field.boss_detail(s)
+                        and field.difficulty(s, self.ui) == difficulty and field.boss_name(s) == known)
+        # Leaving a boss detail or battle reopens that boss's selector by
+        # itself (2026-12-03 CN). Reuse it for the same boss instead of
+        # closing it and tapping the card during the closing animation.
+        if not reuse_detail and not (field.boss_selector(s) and same_boss):
+            s = self.enter()
+            if s is None:
+                raise SubjugationBlocked('活动入口不可用')
+            rows = sorted(s.all('首领', (350, 295, 905, 380)), key=lambda r: r.center[0])
+            # A card tap right after a popup closes can be ignored. Opening a
+            # selector spends nothing, so re-tap a bounded number of times.
+            for tap in range(3):
+                self.ui.click(rows[index])
+                self._selector_index = index
+                try:
+                    s = self.wait(entered, '首领入口', timeout=4 if tap < 2 else 30)
+                    break
+                except SubjugationBlocked:
+                    if tap == 2:
+                        raise
+                    s = self.capture()
+                    if not field.home(s):
+                        s = self.wait(entered, '首领入口')
+                        break
         if field.boss_selector(s):
             item = field.selector_difficulty(s, difficulty, self.ui)
             if (item is None and difficulty == '极难'
@@ -424,7 +463,9 @@ class AbyssSubjugation(TimeLimitTask):
         return button
 
     def story_dialog(self, s):
-        return False
+        # An outpost win can open a character story before the result.
+        from ..game_ui.navigation import character_story_skip
+        return character_story_skip(self.ui, s)
 
     def observe_battle(self, screen):
         if time.monotonic() < self._next_sample:
@@ -448,9 +489,11 @@ class AbyssSubjugation(TimeLimitTask):
         if not field.formation(s) or not s.blue_button(button):
             raise SubjugationBlocked('战斗开始按钮未确认')
         require_event_talent(self, party,allow_mixed=bool(plan and plan.get('kind')=='outpost_battle'))
-        # A boss attack is judged by its settled damage, so casualties play out
-        # in both the free simulation and the paid repeat. Outposts need a win.
-        party.allow_deaths = 4 if plan is None or plan.get('kind') == 'boss_battle' else 0
+        # Every battle plays out to its settlement: a boss attack is judged by
+        # its settled damage, and an outpost loss spends nothing (observed CN),
+        # so a casualty never justifies forfeiting a possible win. A verified
+        # outpost loss then moves on to the next source party.
+        party.allow_deaths = 4
         self.last_result = dict(preparation=prepared)
         self._battle_samples = []
         self._next_sample = 0
@@ -702,6 +745,20 @@ class AbyssSubjugation(TimeLimitTask):
     def adjust_quantity(self, detail, wanted, *, boss=False):
         for _ in range(100):
             quantity = field.quantity(detail)
+            if quantity is None:
+                quantity = field.quantity_reread(self.ui, detail)
+            # Right after a +/- tap the pressed button can blur its label
+            # (read at .88 on 2026-12-05). Re-read without tapping again.
+            for _ in range(3):
+                if quantity is not None:
+                    break
+                time.sleep(.5)
+                detail = self.capture()
+                if not (field.boss_detail(detail) if boss else field.outpost_detail(detail)):
+                    raise SubjugationBlocked('调整数量时关卡发生变化')
+                quantity = field.quantity(detail)
+                if quantity is None:
+                    quantity = field.quantity_reread(self.ui, detail)
             if quantity is None or not 1 <= quantity <= 99:
                 raise SubjugationBlocked('扫荡数量未知')
             if quantity == wanted:

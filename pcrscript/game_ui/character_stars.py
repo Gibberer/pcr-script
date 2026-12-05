@@ -116,6 +116,27 @@ def settle_purchase_receipt(ui, screen, name, amount, cost, before, owned):
             screen=ui.capture()
 
 
+EXCESS_WARNING='购买数超过了特定强化所需的数量'
+
+
+def excess_purchase_button(screen,amount,cost,before):
+    """Continue a confirmed batch past the game's "more than a recipe needs" check.
+
+    The warning only repeats the already-confirmed batch; it is continued
+    only when its amount, cost and balance are exactly the planned ones.
+    """
+    if not screen.find(EXCESS_WARNING,(250,165,710,205)):
+        return None
+    values=(number(screen,(600,226,705,258)),number(screen,(420,256,490,288)),
+            number(screen,(600,255,705,288)))
+    if values!=(amount,cost,before):
+        raise EventUIError('秘石购买超量提示的数量或价格不符，未购买')
+    button=screen.find('继续购买',(560,345,700,400),exact=True)
+    if button is None:
+        raise EventUIError('秘石购买超量提示没有明确的继续按钮，未购买')
+    return button
+
+
 def price_tier_notice(screen,name):
     if not screen.find('确认所需的女神的秘石个数',(300,105,660,175),exact=True):
         return None
@@ -189,9 +210,21 @@ def buy_from_open_shop(ui,name,missing,report,save,*,total=None):
         s=ui.capture()
         # Filter the shop by the exact base name, then verify the outfit on
         # the purchase dialog before touching its confirmation button.
-        ui.click((748,438));ui.click((510,438));ui.driver.input(normalized(name).split('(')[0])
+        base=normalized(name).split('(')[0]
+        ui.click((748,438));ui.click((510,438));ui.driver.input(base)
         from ..run_session import clock as time
-        time.sleep(1);ui.click((210,440));s=ui.capture()
+        from .character_search import search_input_confirmation, commit_native_input
+        # Android's edit strip covers the shop's bottom bar (2026-12-03 CN).
+        # Commit it by its own 确定 before touching the bar underneath.
+        deadline=time.monotonic()+5
+        while True:
+            time.sleep(1);s=ui.capture()
+            confirm=search_input_confirmation(base,s,page='商店',page_area=(40,0,200,65))
+            if not confirm or time.monotonic()>=deadline:break
+            commit_native_input(ui,s,confirm)
+        if search_input_confirmation(base,ui.capture(),page='商店',page_area=(40,0,200,65)):
+            raise EventUIError('秘石商店搜索输入条未关闭，未购买')
+        ui.click((210,440));s=ui.capture()
         candidates=[]
         for x in (330,500,670,840):
             if memory_fragment_visible(s,name,(x-75,205,x+75,248)):
@@ -227,7 +260,12 @@ def buy_from_open_shop(ui,name,missing,report,save,*,total=None):
                       evidence=str(ui.save('purchase_'+str(batch),s)))
         report['purchases'].append(purchase);save()
         ui.expect_click('确认',(480,450,700,510),exact=True)
-        s=ui.wait(lambda s:s.find('购买完毕',(250,105,710,175),exact=True),'秘石购买回执')
+        s=ui.wait(lambda s:s.find('购买完毕',(250,105,710,175),exact=True)
+                  or s.find(EXCESS_WARNING,(250,165,710,205)),'秘石购买回执')
+        if not s.find('购买完毕',(250,105,710,175),exact=True):
+            button=excess_purchase_button(s,amount,cost,before)
+            ui.save('purchase_excess_'+str(batch),s);ui.click(button)
+            s=ui.wait(lambda s:s.find('购买完毕',(250,105,710,175),exact=True),'秘石购买回执')
         s,receipt=settle_purchase_receipt(ui,s,name,amount,cost,before,owned)
         purchase.update(status='confirmed',**receipt,evidence_after=str(ui.save('purchased_'+str(batch),s)))
         save();missing-=amount

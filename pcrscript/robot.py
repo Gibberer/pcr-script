@@ -144,6 +144,9 @@ class Robot:
                         | ImageTemplate('btn_ok_blue')
                         | ImageTemplate('btn_download') | ImageTemplate('btn_skip')
                         | ImageTemplate('btn_cancel') | ImageTemplate('select_branch_first')
+                        # Full-screen third-party ad before the game (observed
+                        # 2026-10/11/12): close its gray × only, never 立即下载.
+                        | ImageTemplate('btn_close_ad')
                         | ImageTemplate('app_no_responed')),
             ClickAction(pos=(30, 200)),
             ClickAction(pos=(90, 500)),

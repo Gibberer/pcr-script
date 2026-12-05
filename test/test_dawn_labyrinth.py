@@ -171,6 +171,13 @@ class LabyrinthRecognitionTests(TestCase):
         value = bulk()
         value.items.extend(screen(('另一公会', 92, 219), ('黎明界迷宫', 115, 246)).items)
         self.assertIsNone(maze.bulk_preview(ui, value))
+        # The small 通行证 label dropped by full-frame OCR is re-read locally.
+        missing = bulk(1, 1)
+        missing.items = [i for i in missing.items if i.text != '通行证']
+        ui.read_region = Mock(return_value=screen(('通行证', 300, 405)))
+        self.assertEqual(maze.bulk_preview(ui, missing), (1, 0))
+        ui.read_region.return_value = screen()
+        self.assertIsNone(maze.bulk_preview(ui, missing))
 
     def test_preview_missing_arrow_requires_two_separate_number_boxes(self):
         value = preview()
@@ -573,6 +580,23 @@ class LabyrinthTaskTests(TaskReplayMixin, TestCase):
                 self.assertNotIn('pending_spend', report)
                 self.assertEqual(self.clicks().count('跳过'), 2)
                 self.assertEqual(json.loads(self.task.state_path.read_text(encoding='utf-8')), {})
+
+    def test_stale_guild_list_record_clears_after_passes_regenerate(self):
+        self.task.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.task.state_path.write_text(json.dumps({'pending_spend': dict(
+            before=1, after=0, cost=1, preview='synthetic.png', submitted=False,
+            submission_tracked=True, catalogue=True, guild='合成公会')}), encoding='utf-8')
+        report = self.restart([home(4), home(4), guild(), preview(4, 3), result(), home(3)])
+        self.assertEqual(report['history'][0]['outcome'], 'cancelled_catalogue_preview')
+        self.assertEqual((report['spent'], report['sweeps']), (1, 1), report)
+        self.assertNotIn('pending_spend', report)
+        # A submitted final confirmation still needs its receipt or balance.
+        self.task.state_path.write_text(json.dumps({'pending_spend': dict(
+            before=1, after=0, cost=1, preview='synthetic.png', submitted=True,
+            submission_tracked=True, guild='合成公会')}), encoding='utf-8')
+        report = self.restart([home(4)])
+        self.assertEqual(report['status'], 'partial')
+        self.assertIn('pending_spend', report)
 
     def test_sweep_recovers_a_stop_after_submission_journal_before_actual_input(self):
         for mode in ('direct', 'bulk'):
