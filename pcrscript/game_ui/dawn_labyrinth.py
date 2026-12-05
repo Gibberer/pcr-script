@@ -143,7 +143,13 @@ def bulk_guild(screen: EventScreen):
 
 
 def bulk_preview(ui, screen: EventScreen) -> tuple[int, int] | None:
-    if not bulk_guild(screen) or not screen.find('通行证', (255, 380, 395, 430), exact=True):
+    if not bulk_guild(screen):
+        return None
+    label = (255, 380, 395, 430)
+    # Full-frame OCR can drop this small label beside its icon (2026-11-26);
+    # re-read only that area before treating the preview as unknown.
+    if not screen.find('通行证', label, exact=True) and not ui.read_region(
+            screen, label, classify=False).find('通行证', label, exact=True):
         return None
     cost = ui.number(screen, (235, 382, 268, 426))
     before = ui.number(screen, (443, 382, 490, 427))

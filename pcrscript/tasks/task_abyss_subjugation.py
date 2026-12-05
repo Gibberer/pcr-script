@@ -745,6 +745,20 @@ class AbyssSubjugation(TimeLimitTask):
     def adjust_quantity(self, detail, wanted, *, boss=False):
         for _ in range(100):
             quantity = field.quantity(detail)
+            if quantity is None:
+                quantity = field.quantity_reread(self.ui, detail)
+            # Right after a +/- tap the pressed button can blur its label
+            # (read at .88 on 2026-12-05). Re-read without tapping again.
+            for _ in range(3):
+                if quantity is not None:
+                    break
+                time.sleep(.5)
+                detail = self.capture()
+                if not (field.boss_detail(detail) if boss else field.outpost_detail(detail)):
+                    raise SubjugationBlocked('调整数量时关卡发生变化')
+                quantity = field.quantity(detail)
+                if quantity is None:
+                    quantity = field.quantity_reread(self.ui, detail)
             if quantity is None or not 1 <= quantity <= 99:
                 raise SubjugationBlocked('扫荡数量未知')
             if quantity == wanted:

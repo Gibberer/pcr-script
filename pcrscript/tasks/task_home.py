@@ -50,7 +50,11 @@ class TaskPageNavigation(Action):
             return
         record = screen.find('登录记录', login_area, exact=True)
         switch = screen.find('切换其他账号', login_area, exact=True)
-        credential = screen.find('请输入手机号|账号密码|bilibili游戏', (200, 50, 760, 480), exact=True)
+        # The SDK splash shows only the bilibili游戏 logo, with or without
+        # 加载中 (2026-12-05). The logo alone is not a credential form; wait.
+        credential = screen.find('请输入手机号|账号密码', (200, 50, 760, 480), exact=True)
+        if record is None and switch is None and credential is None and screen.find('bilibili游戏', exact=True):
+            return
         if record is not None or switch is not None or credential is not None:
             logins = screen.all('^登录$', login_area)
             if (record is not None and switch is not None and len(logins) == 1

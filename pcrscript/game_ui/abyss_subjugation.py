@@ -223,6 +223,20 @@ def quantity(s):
     return int(re.search(r'\d+', normalized(item.text))[0]) if item and item.score >= .95 else None
 
 
+def quantity_reread(ui, s):
+    """Re-read the sweep quantity label at 3x when full-frame OCR is unsure.
+
+    Full-frame OCR reads 使用4张 at .88 every time (2026-12-05); the local
+    read splits it into confident 使用 / 4张 boxes.
+    """
+    roi = (655, 350, 845, 410)
+    items = sorted(ui.read_region(s, roi, classify=False).items, key=lambda i: i.center[0])
+    if not items or min(i.score for i in items) < .95:
+        return None
+    match = re.fullmatch(r'使用(\d+)张', normalized(''.join(i.text for i in items)))
+    return int(match[1]) if match else None
+
+
 def sweep_button(s):
     return s.find(r'使用\d+张', (655, 350, 845, 410), exact=True)
 

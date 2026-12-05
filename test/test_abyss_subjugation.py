@@ -733,6 +733,34 @@ class SubjugationTests(TestCase):
         self.assertTrue(field.boss_detail(detail))
         self.assertEqual([c[1] for c in game.clicks], ['普通'])
 
+    def test_blurred_quantity_after_a_tap_is_reread_without_another_tap(self):
+        game = Game()
+        game.page, game.kind, game.tickets = 'boss', 'boss', 12
+        task = self.task(game)
+        clear = game.capture()
+        blurred = game.capture()
+        for item in blurred.items:
+            if item.text.startswith('使用'):
+                item.score = .876
+        self.assertIsNone(field.quantity(blurred))
+        task.ui.capture = Mock(side_effect=[blurred, clear])
+        task.ui.click = Mock()
+        task.ui.read_region = Mock(return_value=synthetic_screen())
+        with patch('pcrscript.run_session.clock.sleep'):
+            self.assertIs(task.adjust_quantity(blurred, field.quantity(clear), boss=True), clear)
+        task.ui.click.assert_not_called()
+
+    def test_quantity_label_is_reread_locally_only_with_confident_parts(self):
+        s = synthetic_screen()
+        ui = Mock(read_region=Mock(return_value=synthetic_screen(('使用', 735, 375), ('4张', 785, 375))))
+        self.assertEqual(field.quantity_reread(ui, s), 4)
+        weak = synthetic_screen(('使用', 735, 375), ('1张', 785, 375))
+        weak.items[1].score = .844
+        ui.read_region.return_value = weak
+        self.assertIsNone(field.quantity_reread(ui, s))
+        ui.read_region.return_value = synthetic_screen(('使用', 735, 375), ('月1张', 785, 375))
+        self.assertIsNone(field.quantity_reread(ui, s))
+
     def test_detail_returned_to_after_a_battle_is_reused_only_for_the_recorded_boss(self):
         game = Game()
         game.page, game.kind, game.index, game.difficulty, game.tickets = 'boss', 'boss', 1, '普通', 3
