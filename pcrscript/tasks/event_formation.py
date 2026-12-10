@@ -140,7 +140,12 @@ class EventFormation(PortraitSelection):
             # ornament. Retry the known name field at 3x; still require skills
             # to establish the costume instead of trusting the requested name.
             local = self.ui.read_region(s, (490, 65, 750, 97))
-            local_names = local.all('.+', (488, 65, 750, 97))
+            local_names = [i for i in local.all('.+', (488, 65, 750, 97)) if i.score >= .6]
+            if not local_names:
+                # The ornament can read as a weak glyph ("章" 0.5) and hide a
+                # short name such as 真步 (2026-12-10); skip it and reread.
+                local = self.ui.read_region(s, (500, 65, 750, 97))
+                local_names = [i for i in local.all('.+', (488, 65, 750, 97)) if i.score >= .6]
             if local_names:
                 names = local_names
         if not names:

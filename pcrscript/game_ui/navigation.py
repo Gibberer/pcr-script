@@ -25,9 +25,19 @@ def character_story_skip(ui, screen) -> bool:
 
 
 def exploration_list_exit(screen):
-    title = screen.find('探险队伍一览', (250, 15, 710, 65), exact=True)
+    # Read-only list dialogs whose 关闭 spends nothing: the exploration party
+    # list and a level-break ring list left open by an interrupted run.
+    title = screen.find('探险队伍一览|阿斯特莱亚戒指一览', (250, 15, 710, 65), exact=True)
     close = screen.find('关闭', (350, 440, 615, 520), exact=True)
     return close if title and close and min(title.score, close.score) >= .95 else None
+
+
+def character_page_exit(screen):
+    """角色强化 has a blue 确认 (level break) that a generic blue-button
+    click would press, reopening the ring list; leave by the 我的主页 tab."""
+    title = screen.find('角色强化', (55, 15, 200, 50), exact=True)
+    home = screen.find('我的主页', (20, 500, 135, 535), exact=True)
+    return home if title and home and min(title.score, home.score) >= .9 else None
 
 
 def battle_result_exit(screen):
@@ -37,6 +47,15 @@ def battle_result_exit(screen):
     # left instead (2026-11-30 special+). Only 下一步 is pressed; 再次挑战
     # beside it would spend another attempt.
     total = total or screen.find(r'阶段\d+', (0, 0, 90, 50), exact=True)
+    # A revival boss WIN puts its total in the bottom panel instead
+    # (输出总伤害, observed 2026-12-09) with an empty top-left corner.
+    total = total or screen.find('输出总伤害', (110, 465, 270, 515), exact=True)
     report = screen.find('伤害报告', (790, 15, 945, 65), exact=True)
     following = screen.find('下一步', (740, 455, 920, 525), exact=True)
+    if following and following.score >= .95 and not screen.find('再次挑战', exact=True):
+        # The following page lists the drops under WIN (observed 2026-12-09).
+        win = screen.find('WIN', (330, 0, 630, 130), exact=True)
+        items = screen.find('获得道具', (380, 125, 580, 170), exact=True)
+        if win and items and min(win.score, items.score) >= .95:
+            return following
     return following if total and report and following and min(total.score, report.score, following.score) >= .95 else None

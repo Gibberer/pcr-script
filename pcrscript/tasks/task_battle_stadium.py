@@ -19,7 +19,7 @@ def validate_options(options):
         integers=(('timeout', 7200, 14400), ('battle_timeout', 180, 600),
                   ('max_battles', 36, 100), ('max_attempts_per_round', 2, 5)),
         flags=(('claim_rewards', True), ('discover_sources', True),
-               ('allow_local_trials', True)))
+               ('allow_local_trials', True), ('allow_divine_amulets', False)))
     value['source_urls'] = validate_urls(value.get('source_urls', []))
     if not isinstance(value.setdefault('sources', {}), dict):
         raise ValueError('BattleStadium.sources必须为对象')
@@ -319,6 +319,60 @@ class BattleStadium(TimeLimitTask):
                                      if isinstance(m, dict) and isinstance(m.get('name'), str)) == names
                        for old in self.state.get('failed', []))
 
+    def lost_before(self, number, party):
+        names = frozenset(normalized(m.name) for m in getattr(party, 'members', ()))
+        return bool(names) and any(isinstance(old, dict) and old.get('round') == number
+                   and frozenset(normalized(m['name']) for m in old.get('build', [])
+                                 if isinstance(m, dict) and isinstance(m.get('name'), str)) == names
+                   for old in self.state.get('failed', []))
+
+    def raise_level_caps(self, row, party):
+        """After a loss, cultivate the members before the retry: stars to
+        five and a missing unique 1 (on demand), then lift each level cap with
+        one generic ring and auto-enhance (level may be maxed). Done once per
+        character per event; the changed build makes the retry differ from
+        the recorded loss."""
+        cultivated = self.state.setdefault('cultivated', [])
+        fresh = [m for m in party.members if normalized(m.name) not in cultivated]
+        if fresh:
+            from .party_preparation import cultivate_on_demand
+            from .task_home import ToHomePage
+            self.report_progress(f'斗技场 · 回合{row.number}落败后按需升星与补专武')
+            ToHomePage(self.robot).run(timeout=60)
+            cultivate_on_demand(self.ui, fresh, report=self.report, save=self.save,
+                                home=lambda: ToHomePage(self.robot).run(timeout=60),
+                                allow_amulets=self.options['allow_divine_amulets'])
+            cultivated.extend(normalized(m.name) for m in fresh)
+            self.save()
+        done = self.state.setdefault('level_broken', [])
+        pending = [m.name for m in party.members if normalized(m.name) not in done]
+        if not pending:
+            return
+        from ..game_ui.character_equipment import open_character_memory
+        from ..game_ui.level_break import break_level_limit
+        from .task_home import ToHomePage
+        self.report_progress(f'斗技场 · 回合{row.number}落败后突破成员等级上限')
+        results = []
+        # Recorded as it goes: an interruption keeps what was already spent.
+        self.report.setdefault('level_breaks', []).append(dict(round=row.number, members=results))
+        ToHomePage(self.robot).run(timeout=60)
+        for name in pending:
+            self.check()
+            if open_character_memory(self.ui, name) is None:
+                results.append(dict(name=name, status='not_found'))
+            else:
+                result = break_level_limit(self.ui, name, check=self.check)
+                results.append(result)
+                if result['status'] == 'unavailable':
+                    pass  # No break row yet (e.g. below five stars): check again later.
+                elif result['status'] == 'no_ring':
+                    self.report['pending'].append('阿斯特莱亚戒指不足，未能突破等级上限：'+name)
+                else:
+                    done.append(normalized(name))
+            self.save()
+            ToHomePage(self.robot).run(timeout=60)
+        self.save()
+
     def select_party(self, row, party):
         ready, audit = self.formation.select(party)
         if ready or any('未在搜索结果中确认该版本的角色' in reason
@@ -415,6 +469,8 @@ class BattleStadium(TimeLimitTask):
             raise EventUIError('斗技场挑战期已结束，只可领取已达成奖励')
         if self.state.get('pending_battle'):
             raise EventUIError('上次战斗尚未核对，未重新开战')
+        if self.lost_before(row.number, party):
+            self.raise_level_caps(row, party)
         s = self.open_detail(row)
         goals = field.challenge_goals(s)
         if goals is None:

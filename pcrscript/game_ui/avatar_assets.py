@@ -123,28 +123,38 @@ def ensure_avatar_index(options: dict | None = None, *, http=requests, check=lam
                            fetched_at=time.time(), etag=response.headers.get('ETag', before.get('etag')),
                            last_modified=response.headers.get('Last-Modified', before.get('last_modified')))
 
+    # A partial update must not erase a previously complete public reference library.
+    keeps_complete = (saved.get('complete') and (root/'index.npz').exists()
+                      and sha256((root/'index.npz').read_bytes()).hexdigest() == saved.get('index_sha256'))
     index = AvatarIndex(root, load_existing=False)
     assets, errors = [], []
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [(icon_id, pool.submit(fetch, icon_id)) for icon_id in icon_ids]
-        for icon_id, future in futures:
-            check()
-            try:
-                image, asset = future.result()
-                for pad in (0, 2):
-                    padded = cv.copyMakeBorder(image, pad, pad, pad, pad, cv.BORDER_REFLECT)
-                    index.add(asset['name'], face_crop(padded, (0, 0, padded.shape[1], padded.shape[0])), persist=False)
-                assets.append(asset)
-            except (requests.RequestException, ValueError, OSError) as error:
-                errors.append(dict(icon_id=icon_id, error=type(error).__name__))
-    if not index.names:
-        raise RuntimeError('头像获取失败，没有可用参考索引')
-    # A partial update must not erase a previously complete public reference library.
-    if (errors and saved.get('complete') and (root/'index.npz').exists()
-            and sha256((root/'index.npz').read_bytes()).hexdigest() == saved.get('index_sha256')):
+        try:
+            for icon_id, future in futures:
+                check()
+                try:
+                    image, asset = future.result()
+                    for pad in (0, 2):
+                        padded = cv.copyMakeBorder(image, pad, pad, pad, pad, cv.BORDER_REFLECT)
+                        index.add(asset['name'], face_crop(padded, (0, 0, padded.shape[1], padded.shape[0])), persist=False)
+                    assets.append(asset)
+                except (requests.RequestException, ValueError, OSError) as error:
+                    errors.append(dict(icon_id=icon_id, error=type(error).__name__))
+                    if keeps_complete:
+                        # One failure already decides the old index is kept.
+                        # Revalidating the rest only stacked request timeouts
+                        # onto the caller's budget (stadium parse ran out).
+                        break
+        finally:
+            for _, pending in futures:
+                pending.cancel()
+    if errors and keeps_complete:
         old = AvatarIndex(root)
         old.read_only = True
         return old, dict(saved, cache_hit=True, stale=True, refresh_errors=errors)
+    if not index.names:
+        raise RuntimeError('头像获取失败，没有可用参考索引')
     index.save()
     report = dict(version=ASSET_VERSION, fetched_at=time.time(), complete=not errors,
                   database=db_report, source=ICON_SOURCE, assets=assets, errors=errors,

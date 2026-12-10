@@ -14,7 +14,7 @@ from pcrscript.game_ui.avatars import AvatarIndex, face_crop
 from pcrscript.game_ui.avatar_assets import ensure_avatar_index
 from pcrscript.game_ui.guide_vision import GuideText, battle_rectangles, combat_team, formation_team, wide_special_equipment_team, combat_set, combat_auto, labeled_fields, formation_fields
 from pcrscript.tasks.strategy_document import Evidence, empty_member, finalize, to_event_party, abyss_candidate, event_parties, event_trial_parties, dungeon_plan
-from pcrscript.tasks.strategy_video import choose_pages, observed_scope, parse_video_source, acquire_strategies, task_source_options, texts_in_view, sample_seconds, probe_stadium_transition, frame_texts, combat_button_texts, unread_active_set_badge, combat_hud_visible, combat_caption_signature, text_constraints
+from pcrscript.tasks.strategy_video import choose_pages, observed_scope, parse_video_source, acquire_strategies, task_source_options, texts_in_view, sample_seconds, probe_stadium_transition, frame_texts, combat_button_texts, unread_active_set_badge, combat_hud_visible, combat_caption_signature, text_constraints, static_thumbnail, same_static_page
 from pcrscript.tasks.strategy_party_pool import boss_parties, next_boss_party
 from pcrscript.tasks.strategy_trial import TrialFormation
 from pcrscript.tasks.event_strategy import CharacterStatus, EventParty, MemberRequirement
@@ -587,6 +587,24 @@ class VideoStrategyTests(TestCase):
         self.assertGreaterEqual(sum(3 <= s < 60 for s in samples), 24)
         self.assertTrue(any(s > 200 for s in samples))
 
+    def test_static_page_ignores_codec_noise_but_not_a_changed_portrait(self):
+        rng = np.random.default_rng(3)
+        page = rng.integers(40, 216, (720, 1280, 3), dtype=np.uint8)
+        noisy = np.clip(page.astype(np.int16)+rng.integers(-2, 3, page.shape), 0, 255).astype(np.uint8)
+        self.assertTrue(same_static_page(static_thumbnail(page), static_thumbnail(noisy)))
+        changed = page.copy()
+        # One formation-slot-sized card (about 100px at 720p) changed.
+        changed[540:640, 500:600] = 255 - changed[540:640, 500:600]
+        self.assertFalse(same_static_page(static_thumbnail(page), static_thumbnail(changed)))
+        small = page.copy()
+        # A short number change on a plain table cell is still a new page.
+        small[360:380, 250:290] = 0
+        plain = page.copy()
+        plain[340:400, 220:320] = 200
+        small[340:400, 220:320] = 200
+        small[360:380, 250:290] = 20
+        self.assertFalse(same_static_page(static_thumbnail(plain), static_thumbnail(small)))
+
     def test_identical_frame_reuses_ocr_only_with_saved_image(self):
         with TemporaryDirectory() as folder,patch('pcrscript.tasks.strategy_video.read_text',
                 return_value=[GuideText('队伍编组',1,(1,2,3,4))]) as read:
@@ -980,6 +998,23 @@ class VideoStrategyTests(TestCase):
                 self.assertEqual(http.get.call_count,calls)
                 ensure_avatar_index(dict(options,max_age_hours=0),http=http)
                 self.assertEqual(http.get.call_args.kwargs['headers'],{'If-None-Match':'v1'})
+                # Expired revalidation keeps the complete library on any
+                # failure, so it stops at the first timeout instead of
+                # waiting for every remaining icon.
+                import requests, time
+                ids=[f'1{n:03d}11.webp' for n in range(1,41)]
+                listing.text=' '.join(ids)
+                icons=[]
+                def slow(url,**kwargs):
+                    if url.endswith('/'):return listing
+                    icons.append(url)
+                    if url.endswith(ids[0]):raise requests.ReadTimeout()
+                    time.sleep(.05)
+                    return Mock(content=raw,status_code=200,headers={'ETag':'v1'})
+                http.get.side_effect=slow
+                kept,report=ensure_avatar_index(dict(options,max_age_hours=0),http=http)
+                self.assertTrue(report['stale']);self.assertEqual(set(kept.names),{'角色A','角色B'})
+                self.assertLess(len(icons),len(ids))
 
     def test_formal_prepare_does_not_create_robot(self):
         report=dict(status='partial',parties=[],pending=['缺失培养'])
