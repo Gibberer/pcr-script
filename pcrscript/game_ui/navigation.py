@@ -30,6 +30,17 @@ def exploration_list_exit(screen):
     return close if title and close and min(title.score, close.score) >= .95 else None
 
 
+def native_input_exit(screen):
+    """Android's edit strip left open by a stopped name search hides the
+    page's own buttons (2026-12-10 Luna Tower formation). Its 确定 only
+    commits the search text; afterwards the page's own exit is visible."""
+    confirm = screen.find('确定', (800, 450, 940, 530), exact=True)
+    if confirm is None or confirm.score < .95:
+        return None
+    strip = screen.image[440:540].reshape(-1, 3)
+    return confirm if float(strip.mean()) > 235 and float(strip.std()) < 40 else None
+
+
 def battle_result_exit(screen):
     """A task stopped on a settled result; the battle cost is already decided."""
     total = screen.find('伤害合计', (35, 0, 160, 42), exact=True)

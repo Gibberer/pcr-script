@@ -8,9 +8,18 @@ from .screen import EventUIError, normalized
 from ..run_session import clock as time
 
 
+# OCR renders some simplified glyphs of the native field in a traditional
+# form (薇奥莉特 -> 薇奧莉特, 2026-11-30 and 2026-12-10). The game is simplified.
+TRADITIONAL = str.maketrans({'奧': '奥'})
+
+
+def field_text(text):
+    return normalized(text).translate(TRADITIONAL)
+
+
 def search_text_confirmed(base, screen, *, exact=False, area=(300, 110, 640, 165)):
     x1, y1, x2, y2 = area
-    entered = normalized(' '.join(item.text for item in screen.items if item.score >= .75
+    entered = field_text(' '.join(item.text for item in screen.items if item.score >= .75
         and x1 <= item.center[0] <= x2 and y1 <= item.center[1] <= y2))
     for expected, mistaken in (('千爱瑠', '干爱瑠'), ('千歌', '干歌'),
                               ('菈比莉斯塔', '莅比莉斯塔')):
@@ -41,7 +50,7 @@ def search_reset_confirmed(screen, *, page, page_area, field_area):
 def search_input_confirmation(base, screen, *, page='队伍编组', page_area=(300, 0, 650, 70)):
     if not screen.find(page, page_area):
         return None
-    if normalized(screen.text((0, 440, 750, 540))) != base:
+    if field_text(screen.text((0, 440, 750, 540))) != base:
         return None
     return screen.find('确定', (800, 450, 940, 530), exact=True)
 

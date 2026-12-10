@@ -205,3 +205,6 @@ class AdventureDaily(ImageTask):
                 SleepAction(5),
                 title="清理Event"
             )
+        # The last event can leave its item receipt (获得了…) open; following
+        # tasks without a home preparation would start on it (2026-12-10).
+        ToHomePage(self.robot).run(timeout=60)

@@ -270,6 +270,25 @@ class EventUI:
         """Upright 4x/3x read of one numeric field; None unless confident."""
         return self._number_patch(screen, roi)
 
+    def number_padded(self, screen, roi):
+        """Read a short right-aligned count whose lone thin "1" a tight crop
+        loses (讨伐证 balance 1, 2026-12-10). Pad the crop with its own edge
+        colour; every confident read must agree, otherwise unknown."""
+        x1, y1, x2, y2 = roi
+        values = set()
+        for scale in (2, 3, 4):
+            patch = cv.resize(screen.image[y1:y2, x1:x2], None, fx=scale, fy=scale,
+                              interpolation=cv.INTER_CUBIC)
+            patch = cv.copyMakeBorder(patch, 20, 20, 20, 20, cv.BORDER_REPLICATE)
+            for detect in (True, False):
+                result = (self._ocr(patch, use_det=True, use_cls=False, use_rec=True) if detect
+                          else self._ocr(patch, use_det=False, use_cls=False))
+                for text, score in zip(result.txts or [], result.scores or []):
+                    text = normalized(text)
+                    if score >= .95 and text.isdigit():
+                        values.add(int(text))
+        return values.pop() if len(values) == 1 else None
+
     def _number_patch(self, screen, roi):
         x1, y1, x2, y2 = roi
         # A thin "1" can disappear at 4x and be read reliably at 3x. Require

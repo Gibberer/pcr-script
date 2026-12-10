@@ -39,6 +39,20 @@ class LoginStampTests(TestCase):
         self.assertEqual(action.ui.click.call_args.args[0].text,'关闭')
         fallback.bindTask.assert_not_called()
 
+    def test_native_edit_strip_is_committed_before_the_page_exit(self):
+        # Live 2026-12-10: a stopped name search left Android's white edit
+        # strip over the formation page's 取消; (90,500) only hit its text.
+        observed=screen(('队伍编组',479,42),('今天的编组角色数',655,412),('薇奥莉特',70,487),('确定',878,487))
+        fallback=Mock();action=TaskPageNavigation(fallback)
+        action.ui=Mock(observe=Mock(return_value=observed))
+        action.do(observed.image,Mock())
+        self.assertEqual(action.ui.click.call_args.args[0].text,'确定')
+        fallback.bindTask.assert_not_called()
+        # A 确定 on an ordinary (not white-strip) page is not this exit.
+        dark=screen(('确定',878,487),background=40)
+        from pcrscript.game_ui.navigation import native_input_exit
+        self.assertIsNone(native_input_exit(dark))
+
     def test_stamp_board_skips_and_does_not_click_behind_overlay(self):
         icon = cv.imread('images/btn_skip.png')
         image = np.zeros((540, 960, 3), np.uint8)

@@ -39,8 +39,12 @@ def _clean_oneshot_actions(duration=0):
             MatchAction('btn_challenge'),
             SwipeAction((840, 360), (840, 360), duration) if duration > 0 else SleepAction(0.5),
             ClickAction(pos=(757, 360)),
-            SleepAction(0.5),
-            ClickAction(template='btn_ok_blue'),
+            SleepAction(1),
+            # The 使用N张 press can be lost (神殿调查, 2026-12-10: 18 minutes
+            # waiting for a confirmation that never opened). Repeat the press
+            # only while no confirmation is visible.
+            MatchAction(template='btn_ok_blue', matched_actions=[ClickAction()],
+                        unmatch_actions=[ClickAction(pos=(757, 360)), SleepAction(1.5)], timeout=30),
             SleepAction(0.5),
             ClickAction(template='btn_skip_ok'),
             SleepAction(1),

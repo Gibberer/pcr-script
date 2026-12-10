@@ -1047,15 +1047,23 @@ class AvatarTests(TestCase):
         self.assertFalse(search_text_confirmed('千歌', field('干歌', x=75, y=190)))
 
     def test_one_misread_field_glyph_is_confirmed_by_exact_result_card(self):
-        # Live 2026-11-30: field 薇奧莉特 (0.883), result card 薇奥莉特 (0.992).
-        live = frame(('队伍编组', 434, 40), ('薇奧莉特', 380, 135), ('重置', 692, 135), ('薇奥莉特', 95, 189))
+        # A field glyph read as an unrelated character needs the result card.
+        live = frame(('队伍编组', 434, 40), ('薇奥莉持', 380, 135), ('重置', 692, 135), ('薇奥莉特', 95, 189))
         self.assertTrue(search_text_confirmed('薇奥莉特', live, exact=True))
-        no_card = frame(('队伍编组', 434, 40), ('薇奧莉特', 380, 135))
+        no_card = frame(('队伍编组', 434, 40), ('薇奥莉持', 380, 135))
         self.assertFalse(search_text_confirmed('薇奥莉特', no_card, exact=True))
-        two_off = frame(('薇奧莉待', 380, 135), ('薇奥莉特', 95, 189))
+        two_off = frame(('薇奥荊待', 380, 135), ('薇奥莉特', 95, 189))
         self.assertFalse(search_text_confirmed('薇奥莉特', two_off, exact=True))
-        member_slot = frame(('薇奧莉特', 380, 135), ('薇奥莉特', 158, 406))
+        member_slot = frame(('薇奥莉持', 380, 135), ('薇奥莉特', 158, 406))
         self.assertFalse(search_text_confirmed('薇奥莉特', member_slot, exact=True))
+
+    def test_traditional_field_glyph_confirms_without_a_named_card(self):
+        # Live 2026-12-10: field and edit strip 薇奧莉特 (0.88); the result card
+        # shows only 未编组, so a card cannot prove the query.
+        field_only = frame(('队伍编组', 479, 42), ('薇奧莉特', 368, 139), ('未编组', 109, 294))
+        self.assertTrue(search_text_confirmed('薇奥莉特', field_only, exact=True))
+        strip = frame(('队伍编组', 479, 42), ('薇奧莉特', 70, 487), ('确定', 878, 487))
+        self.assertEqual(search_input_confirmation('薇奥莉特', strip).text, '确定')
 
     def test_event_bonus_arrows_do_not_hide_cards(self):
         for number, count in ((0, 1), (2, 6)):
@@ -1135,6 +1143,24 @@ class WorkflowTests(TestCase):
         r.log = Mock()
         r.exchange()
         r.ui.click.assert_not_called()
+
+    def test_exchange_closes_untitled_item_receipt_with_misread_page_title(self):
+        # Live 2026-12-10: after 一键交换完毕 an item list opens with only
+        # 获得的报酬将会直接增加到持有道具中; OCR read the page title 报酬党换.
+        r = CampaignClean.__new__(CampaignClean)
+        r.check_deadline = Mock()
+        r.log = Mock()
+        r.entry_dialog = Mock(return_value=False)
+        r.home = Mock(return_value=frame(("155", 295, 357), ("报酬兑换", 265, 380)))
+        page = lambda n: frame(("报酬兑换", 120, 30), ("一键交换", 825, 365), (f"消耗{n}张", 825, 400),
+                               ("奖励券", 775, 444), (str(n), 910, 444))
+        done = frame(("一键交换完毕", 480, 147), ("确认", 480, 430))
+        items = frame(("报酬党换", 110, 30), ("宝石x25", 220, 124),
+                      ("获得的报酬将会直接增加到持有道具中。", 475, 385), ("确认", 479, 427))
+        r.ui = ReplayUI([page(155), page(155), done, items, page(0)])
+        r.ui.expect_click = lambda pattern, roi, exact=False: r.ui.clicks.append(pattern)
+        r.exchange()
+        self.assertEqual(r.ui.clicks, ["报酬兑换", "一键交换", "确认|确定|关闭", "确认|确定|关闭"])
 
     def test_main_quest_map_returns_to_adventure_before_checking_event(self):
         r = CampaignClean.__new__(CampaignClean)

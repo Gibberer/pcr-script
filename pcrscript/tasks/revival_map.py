@@ -336,9 +336,7 @@ class RevivalMap:
                 self.record_sweeps(swept)
                 self.ui.expect_click('取消', (550, 420, 755, 525), exact=True)
                 raise StaminaShort(short)
-            self.ui.click((940, 275))  # Next stage; closes the detail after the last.
-            s = self.ui.wait(lambda f: event_layout(f) == 'map' or (
-                f.find('剩余挑战次数') and self.detail_stage(f) != (chapter, number)), '下一困难关卡')
+            s = self.next_hard_stage(chapter, number)
             if not s.find('剩余挑战次数'):
                 break
         else:
@@ -364,6 +362,28 @@ class RevivalMap:
 
     REMAINING = (845, 400, 935, 428)
     short_sweep = None
+
+    def next_hard_stage(self, chapter, number):
+        """Press next; the detail can show 0/3 before its sweep receipt opens
+        over it (2026-12-10), swallowing the press. Close a late receipt; the
+        detail behind it is then pressed again."""
+        receipt = r'扫荡结果|扫荡完成|合计获得报酬'
+        swallowed = []
+        def handle(f):
+            if f.find(receipt):
+                button = f.find('确认|关闭|OK', (250, 420, 720, 535), exact=True)
+                if button:
+                    self.ui.click(button)
+                    swallowed.append(True)
+            elif swallowed and f.find('剩余挑战次数') and self.detail_stage(f) == (chapter, number):
+                # Only a press the receipt swallowed is repeated, never one
+                # that is still animating to the next stage.
+                swallowed.clear()
+                self.ui.click((940, 275))
+        self.ui.click((940, 275))  # Next stage; closes the detail after the last.
+        return self.ui.wait(lambda f: event_layout(f) == 'map' or (
+            f.find('剩余挑战次数') and not f.find(receipt)
+            and self.detail_stage(f) != (chapter, number)), '下一困难关卡', handle=handle)
 
     def sweep_stage(self, s, stage):
         """Sweep one opened hard-stage detail; returns the sweep count."""
@@ -703,6 +723,15 @@ class RevivalMap:
                         zero = self.ui.number(s, (909,431,929,454))
                         if zero == 0:
                             current = 0
+                    elif single and batch and s.blue_button(single):
+                        # A short balance the plain crops miss (1 and 7,
+                        # 2026-12-10). Either the batch greys out above it, or
+                        # the live batch button names exactly the same count.
+                        value = self.ui.number_padded(s, (880,425,943,462))
+                        count = int(re.search(r'\d+', normalized(batch.text))[0])
+                        if value is not None and (value == count if s.blue_button(batch)
+                                                  else 1 <= value < count):
+                            current = value
                 if current is None:
                     raise EventUIError('讨伐证余额无法确认')
                 if before is not None:
