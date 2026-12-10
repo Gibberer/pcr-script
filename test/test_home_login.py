@@ -39,6 +39,21 @@ class LoginStampTests(TestCase):
         self.assertEqual(action.ui.click.call_args.args[0].text,'关闭')
         fallback.bindTask.assert_not_called()
 
+    def test_leftover_ring_list_closes_without_using_a_ring(self):
+        observed=screen(('阿斯特莱亚戒指一览',480,42),('使用',590,480),('关闭',370,480))
+        fallback=Mock();action=TaskPageNavigation(fallback)
+        action.ui=Mock(observe=Mock(return_value=observed))
+        action.do(observed.image,Mock())
+        self.assertEqual(action.ui.click.call_args.args[0].text,'关闭')
+
+    def test_character_page_leaves_by_home_tab_not_blue_confirm(self):
+        observed=screen(('角色强化',110,30),('确认',845,165),('自动强化',370,436),('我的主页',75,515))
+        fallback=Mock();action=TaskPageNavigation(fallback)
+        action.ui=Mock(observe=Mock(return_value=observed))
+        action.do(observed.image,Mock())
+        self.assertEqual(action.ui.click.call_args.args[0].text,'我的主页')
+        fallback.bindTask.assert_not_called()
+
     def test_stamp_board_skips_and_does_not_click_behind_overlay(self):
         icon = cv.imread('images/btn_skip.png')
         image = np.zeros((540, 960, 3), np.uint8)

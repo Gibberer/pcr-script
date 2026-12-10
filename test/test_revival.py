@@ -240,6 +240,18 @@ class RevivalTests(unittest.TestCase):
             flow.sweep_hard()
         self.assertEqual(ui.clicks[-1], '取消')
 
+    def test_hard_sweep_stamina_cancel_that_lands_on_the_map_needs_no_second_cancel(self):
+        from pcrscript.tasks.revival_map import StaminaShort
+        detail = frame(('一日店长的轨迹1-1',300,52),('剩余挑战次数',820,413),('3/3',880,413),('取消',667,455))
+        world = frame(('普通',760,82),('困难',885,82))
+        flow, ui = self.sweep_flow([detail, world])
+        flow.scan_pages = Mock(return_value=[(None, {(1, 1): SimpleNamespace(center=(380, 380))})])
+        flow.r.report = {'pending': []}
+        flow.sweep_stage = Mock(side_effect=StaminaShort('困难 1-1 扫荡体力不足，已取消购买'))
+        with patch('pcrscript.tasks.revival_map.event_layout', lambda f: 'map' if f is world else None),                 self.assertRaises(StaminaShort):
+            flow.sweep_hard()
+        self.assertNotEqual(ui.clicks[-1], '取消')
+
     def test_unknown_boss_result_stops_instead_of_continuing(self):
         flow, ui = self.exchange_runner([])
         flow.r.report = {'pending': [], 'battles': []}
@@ -378,28 +390,28 @@ class RevivalTests(unittest.TestCase):
         flow.r.story_dialog.assert_not_called()
         ui.expect_click.assert_called_once_with('关闭',(350,445,615,515),exact=True)
 
-    def test_hard_trial_authorization_is_single_use_and_event_scoped(self):
+    def test_hard_boss_is_fought_without_authorization_and_a_loss_keeps_the_event_going(self):
         # Any edition's boss: no recorded boss name or level is required.
         detail = frame(('BOSS详情',100,45),('合成首领',320,250),('0',909,42))
-        ui = ReplayUI([detail])
-        runner = SimpleNamespace(ui=ui,event=Event(0,1,'复刻',{'event_id':10171}),
-            options={'hard_trial_event_id':10171},report={'pending':[]},
-            state=SimpleNamespace(data={'hard_trial_started':True}))
-        with self.assertRaises(EventUIError):
-            RevivalMap(runner).hard_trial_from_detail()
-        self.assertEqual(ui.clicks,[])
-        for authorized in (10172, None):
-            with self.subTest(authorized=authorized):
+        for defeated, pending in ((1, False), (0, True)):
+            with self.subTest(defeated=defeated):
                 ui = ReplayUI([detail])
+                ui.expect_click = Mock()
+                ui.wait = Mock()
+                ui.save = Mock()
+                ui.number = Mock(side_effect=[0, defeated])
                 runner = SimpleNamespace(ui=ui,event=Event(0,1,'复刻',{'event_id':10171}),
-                    options={'hard_trial_event_id':authorized},report={'pending':[]},
-                    state=SimpleNamespace(data={'hard_trial_started':False}))
+                    options={},report={'pending':[],'battles':[]},
+                    state=SimpleNamespace(data={'hard_trial_started':True},save=Mock()))
                 flow = RevivalMap(runner)
                 flow.home = Mock(return_value=detail)
-                # Unauthorized: recorded as pending, the rest of the event continues.
-                flow.hard_trial_from_detail()
-                self.assertEqual(ui.clicks,[])
-                self.assertIn('困难首领未讨伐', runner.report['pending'][0])
+                flow.boss_detail = Mock(return_value=detail)
+                with patch('pcrscript.tasks.revival_map.EventCombat') as combat:
+                    combat.return_value.run.return_value = SimpleNamespace(outcome='settled', reason='失败')
+                    flow.hard_trial_from_detail()
+                ui.expect_click.assert_called_once_with('挑战',(720,420,950,525),exact=True)
+                self.assertEqual(bool(runner.report['pending']), pending)
+                self.assertEqual(getattr(flow, 'hard_boss_open', False), pending)
 
     def test_modal_list_with_close_button_is_not_a_map_dialogue(self):
         from pcrscript.game_ui.event_layout import map_dialogue
@@ -516,3 +528,18 @@ class RevivalTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SecondHalfGuideTests(unittest.TestCase):
+    def test_only_the_dimmed_arrow_guide_follows_second_half(self):
+        from pcrscript.tasks.revival_map import second_half_guide
+        guide = frame(('去后篇', 50, 105), ('活动关卡', 560, 200))
+        guide.image[:] = (60, 70, 80)
+        guide.image[135:200, 28:72] = (0, 220, 250)  # BGR yellow arrow
+        self.assertEqual(second_half_guide(guide).text, '去后篇')
+        normal = frame(('去后篇', 50, 105), ('活动关卡', 560, 200))
+        normal.image[:] = (200, 210, 220)
+        self.assertIsNone(second_half_guide(normal))
+        unlit = frame(('去后篇', 50, 105))
+        unlit.image[:] = (60, 70, 80)
+        self.assertIsNone(second_half_guide(unlit))
