@@ -24,7 +24,7 @@ from .strategy_document import Evidence, Fact, empty_member, finalize, export_do
 from .strategy_sources import BORROW_PART, MANUAL_PART, UNVERIFIED_SETTING, discover_sources, get_source_rules, timed_switch_requirement, unparsed_switch_requirement
 from .strategy_inputs import advisory_requirement, declared_region, preferred_sources, source_statements, video_metadata
 
-PARSER_VERSION = 152
+PARSER_VERSION = 158
 FRAME_OCR_VERSION = 1
 COMBAT_AUDIT_SECONDS = 20
 RECOLLECTION_UNSUPPORTED = re.compile(
@@ -338,6 +338,24 @@ def combat_button_texts(frame: np.ndarray, small: np.ndarray, boxes, ocr,
         if auto_labels:
             break
     return set_labels, auto_labels
+
+
+STATIC_PAGE_TOLERANCE = 1.0
+
+
+def static_thumbnail(frame: np.ndarray) -> np.ndarray:
+    gray = frame if frame.ndim == 2 else cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+    return cv.resize(gray, (160, 90), interpolation=cv.INTER_AREA).astype(np.int16)
+
+
+def same_static_page(reference: np.ndarray, thumbnail: np.ndarray) -> bool:
+    """Equal up to codec noise in every 16x10 block of a 160x90 thumbnail.
+
+    A single changed portrait, number or caption moves its block's mean far
+    beyond the tolerance; comparing with the run's first frame also stops
+    a slow fade from drifting through unnoticed."""
+    blocks = np.abs(reference-thumbnail).reshape(9, 10, 10, 16).mean(axis=(1, 3))
+    return float(blocks.max()) < STATIC_PAGE_TOLERANCE
 
 
 def combat_caption_signature(frame: np.ndarray) -> frozenset[tuple[int, int]]:
@@ -923,7 +941,8 @@ def parse_video_source(source: dict, options: dict, index, *, api=None, ocr=None
             raise ValueError('作者评论补充未读取完成：'+str(source.get('comment_pending') or '仅取得部分评论'))
         # A boss's free simulation can still judge the roster; anything else needs the image read.
         for comment in source.get('author_comments', []):
-            if comment.get('images') and not options.get('roster_trials'):
+            if (comment.get('images') and not options.get('roster_trials')
+                    and options['task_type'] != 'stadium'):
                 raise ValueError(f'作者评论{comment.get("reply_id")}含未解析图片，不能确认攻略要求完整')
     from ..game_ui.screen import ocr_engine
     from .strategy_tables import board_hint, board_reference_cell, guide_board_rows, universal_row
@@ -934,8 +953,13 @@ def parse_video_source(source: dict, options: dict, index, *, api=None, ocr=None
     pages = choose_pages(source, options)
     target = options.get('observed_target')
     target_key = live_target_key(target)
+    # A stadium compilation yields every round it proves; the requested round
+    # only selects pages, which the fingerprint already includes. Keying on
+    # it re-parsed the same compilation for each of the 18 rounds.
+    scope_keys = tuple(k for k in ('task_type', 'stage', 'element', 'area', 'aliases', 'difficulty', 'mode', 'region', 'minimum_media_quality', 'max_frames_per_page', 'max_video_seconds', 'skip_manual_media', 'skip_long_media')
+                       if not (k == 'stage' and options['task_type'] == 'stadium'))
     fingerprint = sha256(json.dumps(dict(version=PARSER_VERSION, source=source, pages=pages,
-                         scope={k: options.get(k) for k in ('task_type', 'stage', 'element', 'area', 'aliases', 'difficulty', 'mode', 'region', 'minimum_media_quality', 'max_frames_per_page', 'max_video_seconds', 'skip_manual_media', 'skip_long_media')},
+                         scope={k: options.get(k) for k in scope_keys},
                          observed_target=target_key,
                          event={k: options.get(k) for k in ('kind', 'boss', 'boss_number', 'event_id', 'period_start', 'period_end')}
                                if options['task_type'] in ('subjugation', 'stadium', 'collaboration') else {},
@@ -1116,6 +1140,7 @@ def parse_video_source(source: dict, options: dict, index, *, api=None, ocr=None
                 if options['task_type'] == 'stadium':
                     from ..game_ui.guide_vision import stadium_video_frame
                     small, wide_crop, (crop_left, crop_top, crop_width, crop_height) = stadium_video_frame(raw, with_bounds=True)
+                    default_small = small
                     if stadium_view:
                         small = viewport_frame(frame, stadium_view)
                 elif wide_crop:
@@ -1124,16 +1149,35 @@ def parse_video_source(source: dict, options: dict, index, *, api=None, ocr=None
                     small = cv.resize(raw[:,crop_left:crop_left+crop_width], (960, 540))
                 else:
                     small = cv.resize(raw, (960, 540))
-                digest = sha256(cv.resize(frame, (160, 90)).tobytes()).hexdigest()
+                thumbnail = static_thumbnail(frame)
                 # Still sample static pages twice to confirm numeric OCR.
-                if previous == (digest, 2):
+                # Codec noise defeats exact hashes, so a slideshow or table
+                # video was otherwise fully OCRed at every sample.
+                if previous and previous[1] >= 2 and same_static_page(previous[0], thumbnail):
                     continue
-                previous = (digest, previous[1]+1) if previous and previous[0] == digest else (digest, 1)
+                previous = ((previous[0], previous[1]+1) if previous and same_static_page(previous[0], thumbnail)
+                            else (thumbnail, 1))
                 image_path = root/f'{page["cid"]}_{seconds:.3f}.jpg'
                 # Five verified cyan card borders distinguish combat from
                 # formation/table pages even when an avatar is still unknown.
                 combat_boxes = battle_rectangles(small, relaxed=wide_crop)
                 found = combat_team(small, index, relaxed=wide_crop)
+                if options['task_type'] == 'stadium' and stadium_view and not found:
+                    # A viewport fitted on a formation page of a low-resolution
+                    # recording can misplace every portrait (BV13FCvzGE1s,
+                    # 640x360, 2026-12-10): retry combat on the default crop.
+                    from ..game_ui.battle_stadium import combat_rectangles
+                    alternative = battle_rectangles(default_small, relaxed=wide_crop)
+                    alternative_found = combat_team(default_small, index, relaxed=wide_crop)
+                    if not alternative_found:
+                        short_boxes = combat_rectangles(default_small, len(stadium_scope.names) or 5)
+                        short_found = [match_portrait(default_small, box, index) for box in short_boxes]
+                        if short_found and all(short_found):
+                            alternative, alternative_found = short_boxes, short_found
+                        elif short_boxes and not alternative:
+                            alternative = short_boxes
+                    if alternative_found or (alternative and not combat_boxes):
+                        small, combat_boxes, found = default_small, alternative, alternative_found
                 if options['task_type'] == 'stadium' and not found and stadium_scope.names:
                     from ..game_ui.battle_stadium import combat_rectangles
                     short_boxes = combat_rectangles(small, len(stadium_scope.names))
@@ -1197,6 +1241,9 @@ def parse_video_source(source: dict, options: dict, index, *, api=None, ocr=None
                 if options['task_type'] == 'stadium' and stadium_scope.names and not combat_scene:
                     from ..game_ui.battle_stadium import source_combat_hud
                     combat_scene = source_combat_hud(small, texts)
+                    if not combat_scene and stadium_view:
+                        # Same misfit-viewport fallback as the portrait rows.
+                        combat_scene = source_combat_hud(default_small, texts)
                 page_record['frames'] += 1
                 proof = Evidence(source['url'], int(page['cid']), float(seconds), str(image_path), method='video_ocr')
                 if options['task_type'] == 'stadium':
@@ -1333,6 +1380,11 @@ def parse_video_source(source: dict, options: dict, index, *, api=None, ocr=None
                 if not found:
                     found = (formation_team(small, texts, index, allow_partial=True)
                              if options['task_type'] == 'stadium' else formation_team(small, texts, index))
+                    if options['task_type'] == 'stadium' and stadium_view:
+                        # The same misfit viewport can hide formation portraits.
+                        alternative = formation_team(default_small, texts, index, allow_partial=True)
+                        if len(alternative or []) > len(found or []):
+                            found = alternative
                     formation_found = bool(found)
                 if options['task_type'] == 'stadium':
                     stadium_scope.observe_formation(found if formation_found else [], seconds)

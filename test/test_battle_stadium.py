@@ -128,6 +128,10 @@ class StadiumRecognitionTests(TestCase):
             ui.number.side_effect = [17, 47]
             ui.read_region.return_value = screen((text, 720, 32))
             self.assertIsNone(field.progress(ui, page))
+        # The crop may split the denominator from its label (2026-12-09).
+        ui.number.side_effect = [17, 47]
+        ui.read_region.return_value = screen(('/54', 705, 32), ('获得', 735, 32))
+        self.assertEqual(field.progress(ui, page)['maximum_stars'], 54)
 
     def test_source_outcome_requires_recent_combat_and_large_unambiguous_result(self):
         tracker = field.SourceOutcome()
@@ -164,8 +168,9 @@ class StadiumRecognitionTests(TestCase):
         with patch('pcrscript.tasks.stadium_strategy.parties_for_floor',
                    side_effect=lambda report, *a, **k: report['parties']):
             result = parties_for_round(dict(parties=rows), 16)
+            # A proven loss is tried last, never withheld.
             self.assertEqual([p['name'] for p in result],
-                             ['won', 'unknown', 'duplicate-lose', 'weak-win'])
+                             ['won', 'unknown', 'duplicate-lose', 'weak-win', 'lost'])
             self.assertEqual(parties_for_round(dict(parties=rows), 17), [])
 
     def test_explicit_part_formation_keeps_members_through_loading(self):
@@ -181,6 +186,33 @@ class StadiumRecognitionTests(TestCase):
             combat_names=['合成角色'])[:2],({'round':17},True))
         context.resolve({},False,[],9,{},combat_scene=True,combat_names=['合成角色'])
         self.assertEqual(context.scope,{})
+    def test_slow_member_picking_and_fading_equipment_dialog_keep_the_round(self):
+        labels = lambda *names: [GuideText(n, 1, (10, 10, 100, 20)) for n in names]
+        context = field.SourceScope()
+        detail = labels('编组详情', '挑战目标', '战斗效果', '取消', '挑战')
+        formation = labels('队伍编组', '当前的成员', '对战对手的队伍', '战斗效果')
+        context.resolve({'round': 1}, True, detail, .5, {})
+        # Picking members one by one on the same formation for 20 s.
+        t = 1.5
+        while t < 20:
+            self.assertEqual(context.resolve({}, False, formation, t, {})[:2], ({'round': 1}, True))
+            context.observe_formation([dict(name='合成角色')], t)
+            t += .4
+        equipment = labels('特别装备设定', '可变更队伍角色的特别装备。', '取消', '自动装备', '装备确定')
+        self.assertTrue(context.resolve({}, False, equipment, 20.2, {})[1])
+        fading = labels('战斗效果', '取消', '自动装备')+[GuideText('特制装备设定', .83, (10, 10, 100, 20))]
+        self.assertTrue(context.resolve({}, False, fading, 20.6, {})[1])
+        self.assertTrue(context.resolve({}, False, formation, 21.0, {})[1])
+        context.observe_formation([dict(name='合成角色')], 21.0)
+        context.resolve({'round': 1}, True, detail, 21.4, {})
+        self.assertEqual(context.resolve({}, False, [], 23, {}, combat_scene=True,
+                                         combat_names=['合成角色'])[:2], ({'round': 1}, True))
+        # A gap in the formation still ends the round binding.
+        context = field.SourceScope()
+        context.resolve({'round': 1}, True, detail, .5, {})
+        context.resolve({}, False, formation, 14, {})
+        self.assertEqual(context.resolve({}, False, formation, 17, {})[:2], ({}, False))
+
     def test_blurry_same_detail_title_preserves_existing_roster_only(self):
         labels = lambda *names: [GuideText(n, 1, (10, 10, 100, 20)) for n in names]
         context = field.SourceScope()
@@ -450,6 +482,35 @@ class StadiumRecognitionTests(TestCase):
         context.resolve({'round': 2}, True, d, 22, {})
         self.assertFalse(context.resolve({'round': 1}, True, f, 23, {})[1])
 
+    def test_low_resolution_source_keeps_round_and_roster_through_known_transitions(self):
+        context = field.SourceScope()
+        labels = lambda *names: [GuideText(n, 1, (10, 10, 100, 20)) for n in names]
+        formation = labels('队伍编组', '当前的成员', '对战对手的队伍', '战斗效果')
+        team = [dict(name=f'合成角色{i}') for i in range(5)]
+        context.resolve({'round': 18}, True, labels('编组详情', '挑战目标', '战斗效果'), 1, {})
+        # Saved rosters, then a blurred dissolve back to the formation.
+        context.resolve({}, False, formation, 2, {}); context.observe_formation(team[:1], 2)
+        context.resolve({}, False, labels('我的队伍一览', '呼出此编组'), 3, {})
+        self.assertEqual(context.resolve({}, False, [], 4, {})[:2], ({}, False))
+        self.assertEqual(context.resolve({}, False, formation, 4.5, {})[:2], ({'round': 18}, True))
+        context.observe_formation(team, 4.5)
+        # 取消 blurred on the special equipment settings.
+        settings = labels('特别装备设定', '可变更队伍角色的特别装备。', '自动装备', '装备确定')
+        self.assertEqual(context.resolve({}, False, settings, 5, {})[:2], ({'round': 18}, True))
+        # Fading formation after 战斗开始 reads no portraits.
+        context.resolve({}, False, formation, 6, {}); context.observe_formation([], 6)
+        names = [m['name'] for m in team]
+        self.assertTrue(context.resolve({}, False, [], 9, {}, combat_names=names, combat_scene=True)[1])
+
+    def test_watermarked_right_hp_bar_still_marks_the_battle_start(self):
+        import cv2 as cv
+        image = np.zeros((540, 960, 3), np.uint8)
+        cv.rectangle(image, (120, 28), (410, 34), (0, 200, 230), -1)
+        texts = [GuideText('1:30', 1, (665, 20, 43, 25)), GuideText('TotalHP', .86, (152, 8, 85, 27)),
+                 GuideText('TotalHP', .98, (717, 8, 88, 26))]
+        self.assertTrue(field.source_combat_hud(image, texts))
+        self.assertFalse(field.source_combat_hud(image, texts[:2]))
+
     def test_equipment_condition_can_be_scoped_without_authorizing_unknown_roster(self):
         context = field.SourceScope()
         labels = lambda *names: [GuideText(n, 1, (10, 10, 100, 20)) for n in names]
@@ -592,9 +653,12 @@ class StadiumRecognitionTests(TestCase):
                     comment_complete=True, author_comments=[])
         self.assertIsNone(source_rejection(good, options))
         for change in (dict(title='公主连结 日服斗技场'), dict(published_at=start-8*86400),
-                       dict(title='2026年9月斗技场'), dict(comment_complete=False),
-                       dict(author_comments=[dict(images=['https://example.com/synthetic.png'])])):
+                       dict(title='2026年9月斗技场')):
             self.assertTrue(source_rejection(dict(good, **change), options))
+        # A loss costs nothing: unread or image-only author notes do not block.
+        for change in (dict(comment_complete=False),
+                       dict(author_comments=[dict(images=['https://example.com/synthetic.png'])])):
+            self.assertIsNone(source_rejection(dict(good, **change), options))
         self.assertEqual(round_scope('回合18'), {'round': 18})
         self.assertEqual(round_scope('1-18层合集'), {})
         for label in ('第1-18层', '回合1～18合集', '第1套队伍', '回合1及回合2'):
@@ -633,6 +697,18 @@ class StadiumRecognitionTests(TestCase):
             self.assertEqual(len(report['parties']), 1)
             self.assertEqual(len(parties_for_round(report, 1)), 1)
             self.assertEqual(parties_for_round(report, 2, allow_local_trials=True), [])
+            # A later round selecting the same pages reuses the parse instead
+            # of decoding and matching the whole compilation again.
+            for member in report['parties'][0]['members']:
+                for key in ('stars', 'unique', 'unique2', 'instant'):
+                    for proof in member[key].get('evidence', []):
+                        if proof.get('image'):
+                            Path(proof['image']).write_bytes(b'frame')
+            with patch('pcrscript.tasks.strategy_video.choose_pages', return_value=source['pages']):
+                again = parse_video_source(source, dict(task_type='stadium', area='斗技场', stage='2', parsed_dir=folder),
+                    index, api=Mock(), ocr=Mock(), media_fetcher=Mock(side_effect=AssertionError('same pages should reuse the parse')))
+            self.assertTrue(again['cache_hit'])
+            self.assertEqual(again['parties'], report['parties'])
             raw = report['parties'][0]
             self.assertTrue(raw['auto']['value'])
             self.assertTrue(all(m['instant']['value'] for m in raw['members']))
@@ -641,7 +717,13 @@ class StadiumRecognitionTests(TestCase):
             self.assertEqual(len(parties_for_round(dict(parties=[short]), 1)[0].members), 2)
             self.assertTrue(missing_fields(dict(short, task_type='recollection')))
             raw['global_requirements'] = [dict(text='未知装备要求')]
-            self.assertEqual(parties_for_round(report, 1, allow_local_trials=True), [])
+            # Declared conditions become trial notes; the live stars decide.
+            trial = parties_for_round(report, 1, allow_local_trials=True)
+            self.assertEqual(len(trial), 1)
+            self.assertIn('未核验来源条件：未知装备要求', trial[0].assumptions)
+            from pcrscript.tasks.recollection_strategy import parties_for_floor
+            other = dict(report, parties=[dict(raw, scope=dict(area='斗技场', floor=1))])
+            self.assertEqual(parties_for_floor(other, '斗技场', 1, allow_local_trials=True), [])
 
     def test_compilation_short_party_is_parsed_after_its_round_detail(self):
         with TemporaryDirectory() as folder:
@@ -870,6 +952,36 @@ class StadiumReplayTests(TaskReplayMixin, TestCase):
         inspect.assert_called_once_with(self.task.ui, '合成角色')
         self.assertEqual(go_home.return_value.run.call_count, 2)
         self.assertNotIn('战斗开始', self.clicks())
+
+    def test_only_a_lost_roster_breaks_member_level_caps_once(self):
+        self.task.event = self.event
+        party = SimpleNamespace(members=[SimpleNamespace(name='合成甲'), SimpleNamespace(name='合成乙')])
+        row = field.Round(17, 0, (195, 340))
+        self.assertFalse(self.task.lost_before(17, party))
+        self.task.state['failed'] = [dict(round=17, build=[dict(name='合成甲'), dict(name='合成乙')])]
+        self.assertTrue(self.task.lost_before(17, party))
+        self.assertFalse(self.task.lost_before(16, party))
+        def broken(ui, name, check):
+            return dict(name=name, status='broken', before=361, after=371)
+        with patch('pcrscript.tasks.task_home.ToHomePage'),              patch('pcrscript.tasks.party_preparation.cultivate_on_demand') as cultivate,              patch('pcrscript.game_ui.character_equipment.open_character_memory', return_value=object()) as opened,              patch('pcrscript.game_ui.level_break.break_level_limit', side_effect=broken) as lifted:
+            self.task.raise_level_caps(row, party)
+            self.task.raise_level_caps(row, party)  # Already done: no second visit.
+        cultivate.assert_called_once()
+        self.assertEqual([m.name for m in cultivate.call_args.args[1]], ['合成甲', '合成乙'])
+        self.assertFalse(cultivate.call_args.kwargs['allow_amulets'])
+        self.assertEqual([c.args[1] for c in lifted.call_args_list], ['合成甲', '合成乙'])
+        self.assertEqual(opened.call_count, 2)
+        self.assertEqual(self.task.state['level_broken'], ['合成甲', '合成乙'])
+        self.assertEqual(self.task.report['level_breaks'][0]['round'], 17)
+
+    def test_missing_ring_is_reported_and_retried_later(self):
+        self.task.event = self.event
+        party = SimpleNamespace(members=[SimpleNamespace(name='合成甲')])
+        with patch('pcrscript.tasks.task_home.ToHomePage'),              patch('pcrscript.tasks.party_preparation.cultivate_on_demand'),              patch('pcrscript.game_ui.character_equipment.open_character_memory', return_value=object()),              patch('pcrscript.game_ui.level_break.break_level_limit',
+                   return_value=dict(name='合成甲', status='no_ring')):
+            self.task.raise_level_caps(field.Round(17, 0, (195, 340)), party)
+        self.assertEqual(self.task.state.get('level_broken'), [])
+        self.assertIn('阿斯特莱亚戒指不足', self.task.report['pending'][-1])
 
     def test_missing_identity_does_not_attempt_equipment_trip(self):
         self.task.formation = Mock()

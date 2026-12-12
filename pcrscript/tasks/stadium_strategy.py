@@ -30,12 +30,8 @@ def source_rejection(source, options):
         return '来源标注年月不符'
     if any(int(m) != start.month for m in re.findall(r'(?<!\d)(\d{1,2})月', text)):
         return '来源标注月份不符'
-    # Discovery metadata precedes author-comment acquisition. The shared
-    # acquisition path requires complete comments before parsing any party.
-    if source.get('comment_complete') is False or source.get('comment_pending'):
-        return '作者补充尚未完整读取'
-    if any(row.get('images') for row in source.get('author_comments', [])):
-        return '作者补充含尚未解析的图片条件'
+    # A stadium loss costs nothing: unread or image-only author notes do not
+    # block a trial; the live stars decide.
     return None
 
 
@@ -94,13 +90,15 @@ def parties_for_round(report, number, *, allow_local_trials=False):
             and isinstance(e.get('image'), str) and e['image']
             and type(e.get('confidence')) in (int,float) and e['confidence'] >= .95 }
         return len(proofs) >= 2
-    candidates = [p for p in report.get('parties', [])
-                  if confirmed_result(p, 'win') or not confirmed_result(p, 'lose')]
-    candidates.sort(key=lambda p: not confirmed_result(p, 'win'))
+    # Proven wins first, then unproven, and a recorded loss last; none is
+    # withheld because trying costs nothing.
+    candidates = sorted(report.get('parties', []),
+                        key=lambda p: (not confirmed_result(p, 'win'), confirmed_result(p, 'lose')))
     adapted = dict(report, parties=[dict(p, scope=dict(area='斗技场', floor=number))
                     for p in candidates if p.get('scope') == dict(round=number)
                     and p.get('task_type') == 'stadium'])
-    return parties_for_floor(adapted, '斗技场', number, allow_local_trials=allow_local_trials)
+    return parties_for_floor(adapted, '斗技场', number, allow_local_trials=allow_local_trials,
+                             try_declared=True)
 
 
 class StadiumFormation(RecollectionFormation):

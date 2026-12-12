@@ -81,8 +81,9 @@ class ActivityDaily(TimeLimitTask):
         root = Path(self.task_options().get('output', 'cache/daily/activities'))
         report = dict(status='running', activities=[], pending=[])
         previous_executed = False
-        # Types are independent: one type's failure only stops the rest when
-        # it leaves an unsettled battle/spend journal behind.
+        # Types are independent games that each read their own balances, so
+        # one type's failure or unsettled journal never stops the others; the
+        # journal is reconciled when that type runs again.
         deferred_error = None
         try:
             news = None
@@ -128,9 +129,9 @@ class ActivityDaily(TimeLimitTask):
                 except Exception as error:
                     report['activities'].append(dict(type=kind, status='error', pending=[str(error)]))
                     report['pending'].append(kind+'：'+str(error))
-                    atomic_json(root/'report.json', report)
                     if unsettled(child):
-                        raise
+                        report['pending'].append(kind+'：有未核账记录，下次运行该类型时先核对')
+                    atomic_json(root/'report.json', report)
                     deferred_error = deferred_error or error
                     previous_executed = True  # Return home before the next type.
                     continue
@@ -140,9 +141,7 @@ class ActivityDaily(TimeLimitTask):
                 if status not in ('complete', 'already_complete', 'unavailable'):
                     report['pending'].extend(kind+'：'+str(reason) for reason in result.get('pending', []))
                     if unsettled(child):
-                        report['status'] = 'partial'
-                        report['pending'].append('本类型有未核账记录，保留现场；其余类型留待接续')
-                        return report
+                        report['pending'].append(kind+'：有未核账记录，下次运行该类型时先核对')
                 previous_executed = True
             if deferred_error is not None:
                 raise deferred_error

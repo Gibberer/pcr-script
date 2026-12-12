@@ -27,7 +27,24 @@ def media_chunks(response):
         raise requests.ConnectionError('媒体连接中断') from None
 
 
+SLOW_RANGE_SECONDS = 4.0  # 1 MiB slower than this (<256 KiB/s) changes mirror.
+
+
+class _SlowRange(Exception):
+    pass
+
+
 def _transfer(url, headers, temporary, timeout, max_bytes, http=requests, check=lambda: None):
+    """Download in verified 1 MiB ranges. ``url`` may list mirrors of the
+    same file: a failed or trickling range is retried from its start on the
+    next mirror, keeping the bytes already written (2026-12-09: one mirror
+    held a download near 145 KiB/s while the others gave 4 MiB/s)."""
+    urls = [url] if isinstance(url, str) else [u for u in url if u]
+    if not urls:
+        raise ValueError('没有可用的视频地址')
+    current = 0
+    failures = 0
+    slow = 0  # Once every mirror was slow, the network itself is: keep going.
     size = 0
     total = None
     block = 1024**2
@@ -36,44 +53,68 @@ def _transfer(url, headers, temporary, timeout, max_bytes, http=requests, check=
     with Path(temporary).open('wb') as output:
         while True:
             check()
-            requested_end = size+block-1
-            request_headers = dict(headers, Range=f'bytes={size}-{requested_end}')
-            with http.get(url, headers=request_headers, timeout=(min(timeout, 15), timeout), stream=True) as response:
-                response.raise_for_status()
-                partial = getattr(response, 'status_code', 200) == 206
-                length = int(response.headers.get('Content-Length', 0))
-                expected = length
-                if partial:
-                    span = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
-                    if not span:
-                        raise ValueError('视频分段范围未知')
-                    first, last, count = map(int, span.groups())
-                    if (first != size or not first <= last <= requested_end or last >= count
-                            or total is not None and count != total):
-                        raise ValueError('视频分段范围或总长度不一致')
-                    total = count
-                    expected = last-first+1
-                    if length and length != expected:
-                        raise ValueError('视频分段长度不一致')
-                elif size:
-                    raise ValueError('视频后续分段未获范围响应')
+            before = size
+            try:
+                done = _transfer_range(http, urls[current], headers, output, size, block, total,
+                                       timeout, max_bytes, check, len(urls) > 1 and slow < len(urls))
+            except (requests.RequestException, _SlowRange) as error:
+                if isinstance(error, _SlowRange):
+                    slow += 1
                 else:
-                    total = length or None
-                if (total or expected) > max_bytes:
-                    raise ValueError('视频超出下载大小限制')
-                before = size
-                for chunk in media_chunks(response):
-                    check()
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise ValueError('视频超出下载大小限制')
-                    if expected and size-before > expected:
-                        raise ValueError('视频分段超出声明长度')
-                    output.write(chunk)
-                if expected and size-before != expected:
-                    raise ValueError('视频下载不完整')
-                if not partial or size == total:
-                    return size
+                    failures += 1
+                    if len(urls) == 1 or failures > 3*len(urls):
+                        raise
+                output.seek(before)
+                output.truncate()
+                size = before
+                current = (current+1) % len(urls)
+                continue
+            size, total, finished = done
+            if finished:
+                return size
+
+
+def _transfer_range(http, url, headers, output, size, block, total, timeout, max_bytes, check, can_switch):
+    started = time.monotonic()
+    requested_end = size+block-1
+    request_headers = dict(headers, Range=f'bytes={size}-{requested_end}')
+    with http.get(url, headers=request_headers, timeout=(min(timeout, 15), timeout), stream=True) as response:
+        response.raise_for_status()
+        partial = getattr(response, 'status_code', 200) == 206
+        length = int(response.headers.get('Content-Length', 0))
+        expected = length
+        if partial:
+            span = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
+            if not span:
+                raise ValueError('视频分段范围未知')
+            first, last, count = map(int, span.groups())
+            if (first != size or not first <= last <= requested_end or last >= count
+                    or total is not None and count != total):
+                raise ValueError('视频分段范围或总长度不一致')
+            total = count
+            expected = last-first+1
+            if length and length != expected:
+                raise ValueError('视频分段长度不一致')
+        elif size:
+            raise ValueError('视频后续分段未获范围响应')
+        else:
+            total = length or None
+        if (total or expected) > max_bytes:
+            raise ValueError('视频超出下载大小限制')
+        before = size
+        for chunk in media_chunks(response):
+            check()
+            size += len(chunk)
+            if size > max_bytes:
+                raise ValueError('视频超出下载大小限制')
+            if expected and size-before > expected:
+                raise ValueError('视频分段超出声明长度')
+            output.write(chunk)
+            if can_switch and partial and time.monotonic()-started > SLOW_RANGE_SECONDS:
+                raise _SlowRange()
+        if expected and size-before != expected:
+            raise ValueError('视频下载不完整')
+        return size, total, not partial or size == total
 
 
 def _transfer_worker(connection, url, headers, temporary, timeout, max_bytes):
@@ -206,7 +247,8 @@ def fetch_video(api, bvid: str, page: dict, directory: Path, *, http=requests,
         # Reserve part of the bounded download window for a smaller stream
         # when every high-quality CDN endpoint fails mid-transfer.
         phase_end = started + max_seconds * fraction
-        for url in ([media[0].get('url')]+media[0].get('backup_url', []))[:3]:
+        mirrors = [u for u in ([media[0].get('url')]+media[0].get('backup_url', []))[:3] if u]
+        for start, url in enumerate(mirrors):
             check()
             # Each attempt starts a separate process; one begun in the last
             # moments of a phase cannot finish and only overruns the deadline.
@@ -217,8 +259,10 @@ def fetch_video(api, bvid: str, page: dict, directory: Path, *, http=requests,
                 # Leave a CDN that sends only a trickle before it consumes the
                 # whole multi-video search window.
                 idle_limit = min(60, max_seconds*.4)
+                # Every attempt carries all mirrors, starting from its own.
+                rotated = mirrors[start:]+mirrors[:start]
                 if http is requests:
-                    size = bounded_transfer(url, headers, temporary, timeout, max_bytes, phase_end, idle_limit, check)
+                    size = bounded_transfer(rotated, headers, temporary, timeout, max_bytes, phase_end, idle_limit, check)
                 else:
                     # Retain custom clients used by synthetic fixtures.
                     progress_size, progress_at = 0, time.monotonic()
@@ -233,7 +277,7 @@ def fetch_video(api, bvid: str, page: dict, directory: Path, *, http=requests,
                             raise ValueError('视频下载长时间无有效进展')
                         if now > phase_end:
                             raise ValueError('视频下载达到时间边界')
-                    size = _transfer(url, headers, temporary, timeout, max_bytes, http=http, check=transfer_check)
+                    size = _transfer(rotated, headers, temporary, timeout, max_bytes, http=http, check=transfer_check)
                 info = video_info(temporary)
                 if not enough_resolution(info):
                     raise ValueError('解码媒体分辨率低于要求')

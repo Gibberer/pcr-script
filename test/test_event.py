@@ -617,6 +617,25 @@ class AvatarTests(TestCase):
             self.assertEqual(again.skill_level,355)
             formation.ui.click.assert_not_called()
 
+    def test_detail_name_hidden_by_ornament_glyph_is_reread_without_it(self):
+        from pcrscript.tasks.stadium_strategy import StadiumFormation
+        detail=frame(('角色详情',480,42),('371',560,115),('39',790,115),('技能',704,150))
+        with TemporaryDirectory() as root:
+            formation=StadiumFormation.__new__(StadiumFormation)
+            formation.observed={};formation.unreleased={}
+            formation.ui=Mock(output=Path(root),capture=Mock(return_value=detail))
+            formation.ui.save.return_value=Path(root)/'evidence.png'
+            formation.ui.wait.return_value=detail
+            ornament=frame(('章',500,80)); ornament.items[0].score=.5
+            formation.ui.read_region.side_effect=[ornament, frame(('合成角色',540,80))]
+            formation.avatars=Mock(query=Mock(return_value=['合成角色']))
+            formation.badges=Mock(observe=Mock(return_value=((True,False),detail)))
+            with patch('pcrscript.tasks.event_formation.count_stars',return_value=5):
+                actual=formation.inspect((96,452),rectangle=(48,405,96,96),expected_name='合成角色',verify_skills=False)
+            self.assertEqual(actual.name,'合成角色')
+            self.assertEqual([c.args[1] for c in formation.ui.read_region.call_args_list],
+                             [(490,65,750,97),(500,65,750,97)])
+
     def test_stadium_known_avatar_skips_skill_page_unless_source_declares_level(self):
         from pcrscript.tasks.stadium_strategy import StadiumFormation
         detail=frame(('角色详情',480,42),('合成角色',540,80),('355',560,115),('38',790,115),('技能',704,150))
@@ -1336,6 +1355,12 @@ class WorkflowTests(TestCase):
         self.assertEqual(battle_result_exit(phase).text, '下一步')
         total = frame(('伤害合计', 90, 20), ('伤害报告', 850, 37), ('下一步', 830, 485))
         self.assertEqual(battle_result_exit(total).text, '下一步')
+        bottom = frame(('输出总伤害', 167, 492), ('伤害报告', 853, 38), ('下一步', 809, 492))
+        self.assertEqual(battle_result_exit(bottom).text, '下一步')
+        drops = frame(('WIN', 480, 70), ('获得道具', 480, 148), ('初次通关', 237, 200), ('下一步', 830, 492))
+        self.assertEqual(battle_result_exit(drops).text, '下一步')
+        self.assertIsNone(battle_result_exit(frame(('WIN', 480, 70), ('获得道具', 480, 148),
+                                                   ('再次挑战', 700, 489), ('下一步', 830, 492))))
         self.assertIsNone(battle_result_exit(frame(('伤害报告', 850, 37), ('下一步', 830, 485))))
         self.assertIsNone(battle_result_exit(frame(('阶段3', 50, 33), ('再次挑战', 700, 489), ('下一步', 830, 485))))
 

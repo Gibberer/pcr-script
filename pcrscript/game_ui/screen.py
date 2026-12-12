@@ -149,8 +149,10 @@ class EventScreen:
 
     def battle_dialogue(self):
         """In-battle story overlay: pink speaker tab over a pale text panel."""
+        # A one-character speaker name (凛, observed 2026-12-09 in a revival
+        # boss fight) often yields no OCR box; the pink tab colour and the
+        # panel text below identify the overlay.
         if (self.find('主菜单|队伍编组|取消|确认|跳过这个剧情')
-                or not self.find('.+', (180, 390, 380, 418))
                 or not self.find('.+', (180, 418, 795, 505))):
             return False
         hsv = cv.cvtColor(self.image, cv.COLOR_BGR2HSV)

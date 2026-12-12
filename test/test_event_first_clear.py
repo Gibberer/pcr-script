@@ -23,6 +23,15 @@ class FirstEntryTests(TestCase):
         self.assertEqual(r.ui.clicks, [(779, 493)])
         s.items.extend(frame(('跳过这个剧情', 480, 200)).items)
         self.assertFalse(s.battle_dialogue())
+        # A one-character speaker name often gives no OCR box.
+        unnamed = frame(('测试台词', 300, 435), ('菜单', 900, 25))
+        unnamed.image[393:412, 190:365] = (150, 70, 245)
+        unnamed.image[420:490, 185:790] = (240, 240, 240)
+        self.assertTrue(unnamed.battle_dialogue())
+        blank = frame(('菜单', 900, 25))
+        blank.image[393:412, 190:365] = (150, 70, 245)
+        blank.image[420:490, 185:790] = (240, 240, 240)
+        self.assertFalse(blank.battle_dialogue())
 
     def test_equipment_navigation_reselects_source_party_before_battle(self):
         from pcrscript.tasks.event_strategy import CharacterStatus

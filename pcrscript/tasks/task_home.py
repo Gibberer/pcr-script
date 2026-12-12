@@ -30,12 +30,15 @@ class TaskPageNavigation(Action):
         from ..game_ui.battle_stadium import navigation_exit as stadium_exit
         from ..game_ui.collaboration_raid import navigation_exit as collaboration_exit
         from ..game_ui.tower import navigation_exit as tower_exit
-        from ..game_ui.navigation import exploration_list_exit, battle_result_exit
+        from ..game_ui.navigation import exploration_list_exit, battle_result_exit, character_page_exit
+        from .revival_map import second_half_guide
         if self.ui is None:
             output = getattr(robot, '_task_output', None) or 'cache/daily/navigation'
             self.ui = EventUI(robot.driver, output)
         screen = self.ui.observe(screenshot)
-        target = (exploration_list_exit(screen) or battle_result_exit(screen) or maze_exit(screen)
+        # A dimmed revival hub accepts only its 去后篇 guide button.
+        target = (exploration_list_exit(screen) or battle_result_exit(screen) or second_half_guide(screen)
+                  or maze_exit(screen) or character_page_exit(screen)
                   or recollection_exit(screen) or subjugation_exit(screen)
                   or stadium_exit(screen) or story_exit(screen) or collaboration_exit(screen) or tower_exit(screen))
         if target is not None:
