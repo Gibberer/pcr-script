@@ -10,7 +10,9 @@ from ..game_ui.screen import normalized
 from ..run_session import clock as time
 
 
-def parties_for_floor(report, area, floor, *, allow_local_trials=False):
+def parties_for_floor(report, area, floor, *, allow_local_trials=False, try_declared=False):
+    """try_declared: a loss costs nothing, so source-declared global/manual
+    conditions and conflicting build readings are noted, not blocking."""
     result = []
     seen = set()
     for raw in report.get('parties', []):
@@ -26,11 +28,13 @@ def parties_for_floor(report, area, floor, *, allow_local_trials=False):
             names = [m.get('name') for m in members]
             count = len(names) if raw.get('task_type') == 'stadium' and 1 <= len(names) <= 5 else 5
             flags = [raw.get('auto', {})]+[m.get('instant', {}) for m in members]
-            if (raw.get('region') != 'cn' or raw.get('global_requirements') or raw.get('manual_actions')
+            declared = [r.get('text', '') for key in ('global_requirements', 'manual_actions')
+                        for r in raw.get(key) or [] if isinstance(r, dict)]
+            if (raw.get('region') != 'cn' or (declared and not try_declared)
                     or len(names) != count or any(not isinstance(n, str) or not n.strip() or n.startswith('unit:') for n in names)
                     or len(set(map(normalized, names))) != count
                     or any(type(f.get('value')) is not bool or not f.get('evidence') or f.get('conflicts') for f in flags)
-                    or any(m.get(k,{}).get('conflicts') for m in members for k in BUILD_FIELDS)):
+                    or (not try_declared and any(m.get(k,{}).get('conflicts') for m in members for k in BUILD_FIELDS))):
                 continue
             party = EventParty(raw['id']+'-trial', raw['source'],
                 [MemberRequirement(m['name'],m.get('level',{}).get('value'),
@@ -41,6 +45,8 @@ def parties_for_floor(report, area, floor, *, allow_local_trials=False):
                     unique_level=m.get('unique_level',{}).get('value'),
                     unique2_stars=m.get('unique2_stars',{}).get('value')) for m in members],
                 max_attempts=1, build_basis='local_trial', assumptions=missing_fields(raw), auto=raw['auto']['value'])
+            if try_declared:
+                party.assumptions.extend('未核验来源条件：'+text for text in declared)
             if live_trial:
                 party.assumptions.append('来源战斗与实时目标的首领、等级和生命上限一致；按账号培养试打')
         else:

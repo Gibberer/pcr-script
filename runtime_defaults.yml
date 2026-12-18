@@ -113,6 +113,7 @@ BattleStadium:
   battle_timeout: 180
   max_battles: 36
   max_attempts_per_round: 2
+  allow_divine_amulets: false
   claim_rewards: true
   discover_sources: true
   source_urls: []

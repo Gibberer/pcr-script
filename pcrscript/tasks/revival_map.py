@@ -26,6 +26,18 @@ class StaminaShort(EventUIError):
 MEMORIES = r'.{1,10}的回忆'
 
 
+def second_half_guide(screen):
+    """The forced 去后篇 guide: a dimmed hub, yellow arrow under the button."""
+    button = screen.find('去后篇', (0, 80, 120, 130), exact=True)
+    if button is None or button.score < .95:
+        return None
+    hsv = cv.cvtColor(screen.image, cv.COLOR_BGR2HSV)
+    arrow = hsv[135:200, 28:72]
+    yellow = np.mean((arrow[:, :, 0] >= 18) & (arrow[:, :, 0] <= 35)
+                     & (arrow[:, :, 1] > 120) & (arrow[:, :, 2] > 180))
+    return button if yellow > .2 and float(hsv[:, :, 2].mean()) < 120 else None
+
+
 class RevivalMap:
     def __init__(self, runner):
         self.r = runner
@@ -54,6 +66,13 @@ class RevivalMap:
                 time.sleep(.6)
                 continue
             if self.dialog(s) or self.r.entry_dialog(s) or self.r.story_dialog(s):
+                continue
+            second_half = second_half_guide(s)
+            if second_half:
+                # Clearing the first half dims the hub with an arrow at
+                # 去后篇; only that button accepts taps (2026-12-09).
+                self.ui.click(second_half)
+                self.r.report.setdefault('steps', []).append('已按引导进入后篇')
                 continue
             if legacy_hub(s):
                 hubs += 1
@@ -140,8 +159,17 @@ class RevivalMap:
         for _ in self.scan_pages((220, 250), (760, 250)):
             pass  # Rewind to the start of the map.
         for s, _ in self.scan_pages((760, 250), (220, 250)):
-            marker_text = s.find('下一关', (0, 110, 960, 400), exact=True)
-            marker = marker_text.center if marker_text else next_marker.match(s.image)
+            # The marker floats above its node; over a top-row stage such as
+            # 1-1 it sits just below the map title (observed y=72).
+            # It also bobs and blinks: OCR misses it on some frames
+            # (2026-12-09), so look at the settled page a few times.
+            for attempt in range(5):
+                marker_text = s.find('下一关', (0, 45, 960, 400), exact=True)
+                marker = marker_text.center if marker_text else next_marker.match(s.image)
+                if marker or attempt == 4:
+                    break
+                time.sleep(.4)
+                s = self.ui.capture()
             if marker:
                 self.ui.click((marker[0], marker[1]+80))
                 self.ui.wait(lambda f: f.find('自动推进下一个关卡'), '未通关关卡详情')
@@ -231,24 +259,22 @@ class RevivalMap:
             raise EventUIError('首领已讨伐次数未知')
         if count > 0:
             return self.home()
-        if self.r.state.data.get('hard_trial_started'):
-            raise EventUIError('本期困难首领已试打过，不能重复开战')
-        if self.r.event.extras['event_id'] != self.r.options.get('hard_trial_event_id'):
-            # Not authorized for this edition: leave it, keep the rest going.
-            self.r.report['pending'].append('困难首领未讨伐：本期未授权当前队伍试打（RevivalEvent.hard_trial_event_id）')
-            self.hard_boss_open = True
-            return self.home()
-        self.r.report['hard_trial_started'] = True
-        self.r.state.save(self.r.report)
+        # Fight first with the current party; the defeat count read above
+        # is the proof, so a failed earlier attempt is simply tried again.
         self.ui.save('hard_trial_plan', s)
         self.ui.expect_click('挑战', (720, 420, 950, 525), exact=True)
         self.ui.wait(lambda f: f.find('队伍编组'), '困难首领编队')
         result = EventCombat(self.r).run()
-        self.r.report['battles'].append({'boss': 'hard', 'source': '用户授权本期一次试打', **vars(result)})
+        self.r.report['battles'].append({'boss': 'hard', 'source': '当前队伍直接挑战', **vars(result)})
         self.r.state.save(self.r.report)
-        if result.outcome != 'settled':
-            raise EventUIError('困难首领试打未成功：'+result.reason)
-        self.verify_boss_defeated('困难')
+        detail = self.boss_detail('困难')
+        count = self.ui.number(detail, (891, 28, 926, 56))
+        if count is None:
+            raise EventUIError('困难首领结算后讨伐数未知')
+        if count < 1:
+            # Lost or retreated: the rest of the event still runs.
+            self.r.report['pending'].append('困难首领当前队伍未能讨伐：'+result.reason)
+            self.hard_boss_open = True
         return self.home()
 
     def verify_boss_defeated(self, label):
@@ -324,9 +350,12 @@ class RevivalMap:
             except StaminaShort:
                 # The purchase prompt is cancelled; close the stage detail too.
                 self.record_sweeps(swept)
-                self.ui.wait(lambda f: f.find('剩余挑战次数') and not f.find('体力回复|购买体力'),
-                             '困难关卡详情')
-                self.ui.expect_click('取消', (550, 420, 755, 525), exact=True)
+                # Cancelling the prompt can close the detail with it and land
+                # on the map (2026-12-09); only an open detail needs 取消.
+                s = self.ui.wait(lambda f: event_layout(f) == 'map' or (
+                    f.find('剩余挑战次数') and not f.find('体力回复|购买体力')), '困难关卡详情')
+                if s.find('剩余挑战次数'):
+                    self.ui.expect_click('取消', (550, 420, 755, 525), exact=True)
                 raise
             if count:
                 swept[stage] = count

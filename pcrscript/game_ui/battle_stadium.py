@@ -65,8 +65,15 @@ def source_combat_hud(image, texts):
     contours,_ = cv.findContours(mask,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE)
     bars = [(x,y,w,h) for x,y,w,h in map(cv.boundingRect,contours)
             if 160 <= w <= 300 and 2 <= h <= 14]
-    return any(100 <= a[0]+a[2]/2 <= 380 and 540 <= b[0]+b[2]/2 <= 830
-               and abs(a[1]-b[1]) <= 6 for a in bars for b in bars)
+    if any(100 <= a[0]+a[2]/2 <= 380 and 540 <= b[0]+b[2]/2 <= 830
+           and abs(a[1]-b[1]) <= 6 for a in bars for b in bars):
+        return True
+    # A channel watermark can cover the right bar (BV13FCvzGE1s, 2026-12-10):
+    # the left bar plus both Total HP labels then stand in for the pair.
+    labels = [t for t in texts if t.score >= .85 and t.center[1] < 60
+              and re.fullmatch(r'totalhp', normalized(t.text).replace(' ', '').lower())]
+    return (any(100 <= a[0]+a[2]/2 <= 380 for a in bars)
+            and any(t.center[0] < 640 for t in labels) and any(t.center[0] >= 640 for t in labels))
 
 
 def combat_rectangles(image, count):
@@ -139,6 +146,11 @@ def combat_rectangles(image, count):
     return candidates if np.all((gaps >= 110) & (gaps <= 130)) else []
 
 
+# Longest gap between adjacent samples of one uninterrupted formation page:
+# a 1200 s part sampled 600 times is 2 s apart.
+FORMATION_CHAIN_SECONDS = 2.5
+
+
 class SourceScope:
     """Bind a unique round detail only to its adjacent formation frames."""
     def __init__(self):
@@ -150,10 +162,16 @@ class SourceScope:
         self.loading_at = float('-inf')
         self.equipment_at = float('-inf')
         self.returned_from_equipment = False
+        self.formation_bound_at = float('-inf')
+        self.saved_at = float('-inf')
 
     def observe_formation(self, members, seconds):
         if self.on_formation:
-            self.names = [normalized(m['name']) for m in members]
+            # A formation fading under 正在进行数据连接 after 战斗开始 reads
+            # no portraits (BV13FCvzGE1s, 2026-12-10); a battle needs members,
+            # so an empty read never replaces the last recognized roster.
+            if members:
+                self.names = [normalized(m['name']) for m in members]
             self.formation_at = seconds
 
     def resolve(self, scope, verified, texts, seconds, proof, *, combat_names=(), combat_scene=False,
@@ -169,7 +187,14 @@ class SourceScope:
         equipment_page = ({'选择装备', '特别装备替换详情', '取消', '装备确定'} <= labels
                           or {'选择装备', '取消', '全部卸下', '稀有度', '降序'} <= labels
                           or {'选择装备', '特别装备替换确认', '替换特别装备。', '关闭', '装备确定'} <= labels
-                          or {'特别装备设定', '可变更队伍角色的特别装备。', '取消', '自动装备'} <= labels)
+                          or {'特别装备设定', '可变更队伍角色的特别装备。', '取消', '自动装备'} <= labels
+                          # 取消 can blur (0.94, BV13FCvzGE1s) while the
+                          # title, subtitle and both right buttons stay sharp.
+                          or {'特别装备设定', '可变更队伍角色的特别装备。', '自动装备', '装备确定'} <= labels
+                          # The same dialog fading back to the formation blurs
+                          # its title; its two buttons stay sharp.
+                          or ({'取消', '自动装备'} <= labels and any(
+                              t.score >= .8 and normalized(t.text).endswith('装备设定') for t in texts)))
         self.on_formation = formation_page
         if any(re.search('WIN|LOSE|伤害报告|战斗结果', word, re.I) for word in labels):
             self.reset()
@@ -222,6 +247,7 @@ class SourceScope:
             # Loading a saved roster keeps the round context only. The
             # following formation frames must still supply the final team.
             self.names = []
+            self.saved_at = seconds
             return {}, False, None
         if equipment_page and self.scope and scope and verified and scope != self.scope:
             self.reset()
@@ -286,9 +312,24 @@ class SourceScope:
             if (self.scope and 0 <= seconds-self.equipment_at <= 2
                     and seconds-self.at <= 40 and seconds-self.formation_at <= 20):
                 self.returned_from_equipment = True
+                self.formation_bound_at = seconds
                 return dict(self.scope), True, dict(self.proof, method='stadium_equipment_to_formation')
             if self.scope and 0 <= seconds-self.at <= 15:
+                self.formation_bound_at = seconds
                 return dict(self.scope), True, dict(self.proof, method='stadium_detail_to_formation')
+            if self.scope and 0 <= seconds-self.formation_bound_at <= FORMATION_CHAIN_SECONDS:
+                # The game only enters a formation from its round detail, and
+                # an uninterrupted formation cannot change round. Picking five
+                # members one by one often outlasts the 15 s detail window;
+                # each adjacent bound formation sample carries the round on.
+                self.at = self.formation_bound_at = seconds
+                return dict(self.scope), True, dict(self.proof, method='stadium_continuous_formation')
+        if (self.scope and not detail_page and not formation_page and not (scope and verified)
+                and 0 <= seconds-self.saved_at <= 3 and seconds-self.at <= 40):
+            # The saved-roster list dissolves back into the formation over a
+            # blurred, unreadable frame (BV13FCvzGE1s R18, 2026-12-10). Keep
+            # the round only; it supplies no proof and renews nothing.
+            return {}, False, None
         self.reset()
         return scope, verified, None
 
@@ -349,6 +390,13 @@ def navigation_exit(s):
     return None
 
 
+def _denominator(ui, s, roi, label):
+    items = sorted(ui.read_region(s, roi, classify=False).items, key=lambda t: t.center[0])
+    if not items or min(t.score for t in items) < .9:
+        return None
+    return re.fullmatch(r'/(\d+)'+label, normalized(''.join(t.text for t in items)))
+
+
 def progress(ui, s):
     if not home(s):
         return None
@@ -358,12 +406,13 @@ def progress(ui, s):
     maximum = re.search(r'/(\d+)获得', normalized(s.text((642, 5, 770, 55))))
     # The star icon can join both numbers into one weak full-frame OCR row
     # (e.g. 47/54 -> 47154). Re-read the denominator alone; never repair digits.
+    # The crop may split "/18" and "解锁" into two boxes or score the whole
+    # row near .9 (2026-12-09); the total == rounds*3 check below rejects a
+    # misread denominator, so join the boxes and accept .9.
     if not rounds:
-        item = ui.read_region(s, (575, 16, 638, 49), classify=False).find(r'/\d+解锁', exact=True)
-        rounds = re.fullmatch(r'/(\d+)解锁', normalized(item.text)) if item and item.score >= .95 else None
+        rounds = _denominator(ui, s, (575, 16, 638, 49), '解锁')
     if not maximum:
-        item = ui.read_region(s, (691, 16, 752, 49), classify=False).find(r'/\d+获得', exact=True)
-        maximum = re.fullmatch(r'/(\d+)获得', normalized(item.text)) if item and item.score >= .95 else None
+        maximum = _denominator(ui, s, (691, 16, 752, 49), '获得')
     if None in (unlocked, stars) or not rounds or not maximum:
         return None
     count = int(rounds[1])

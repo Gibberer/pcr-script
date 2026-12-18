@@ -44,7 +44,7 @@ def get_source_rules(options):
                            ('area', 'period_start', 'period_end'))
     if options.get('task_type') == 'stadium':
         from .stadium_strategy import queries, source_rejection, collection_candidate
-        return SourceRules('stadium:2', queries, source_rejection, True,
+        return SourceRules('stadium:3', queries, source_rejection, False,
                            ('stage', 'event_id', 'period_start', 'period_end'), collection_candidate)
     if options.get('task_type') == 'subjugation':
         from .subjugation_guides import queries, source_rejection

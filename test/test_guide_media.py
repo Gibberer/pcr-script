@@ -193,6 +193,42 @@ class GuideMediaTests(TestCase):
             self.assertEqual(info['bytes'], len(http.payload))
             self.assertEqual([r[0] for r in http.ranges], [0, 1024**2, 2*1024**2])
 
+    def test_slow_or_broken_mirror_switches_without_losing_written_ranges(self):
+        from pcrscript.extras.guide_media import _transfer
+        payload = bytes(range(256))*(12*1024)  # 3 MiB
+        MB = 1024**2
+        for mode in ('slow', 'broken'):
+            with self.subTest(mode=mode), TemporaryDirectory() as folder:
+                calls = []
+                clock = [0.0]
+                def get(url, *, headers, **kwargs):
+                    first, last = map(int, headers['Range'].removeprefix('bytes=').split('-'))
+                    calls.append((url, first))
+                    last = min(last, len(payload)-1)
+                    response = _Response()
+                    response.status_code = 206
+                    response.headers = {'Content-Length': str(last-first+1),
+                                        'Content-Range': f'bytes {first}-{last}/{len(payload)}'}
+                    data = payload[first:last+1]
+                    def chunks(size):
+                        for i in range(0, len(data), 65536):
+                            if url == 'a' and first >= MB:
+                                if mode == 'broken':
+                                    raise requests.ConnectionError('dropped')
+                                clock[0] += 1  # One second per 64 KiB: far below 256 KiB/s.
+                            yield data[i:i+65536]
+                    response.iter_content = chunks
+                    return response
+                http = Mock(get=get)
+                target = Path(folder)/'video.part'
+                with patch('pcrscript.extras.guide_media.time.monotonic', lambda: clock[0]):
+                    size = _transfer(['a', 'b'], {}, target, 20, 10*MB, http=http)
+                self.assertEqual(size, len(payload))
+                self.assertEqual(target.read_bytes(), payload)
+                # Range 0 came from mirror a once; later ranges moved to b.
+                self.assertEqual([c for c in calls if c[1] == 0], [('a', 0)])
+                self.assertEqual(calls[-1], ('b', 2*MB))
+
     def test_corrupt_or_incomplete_ranges_never_publish_media(self):
         for corrupt in ('offset', 'total', 'ignored', 'short'):
             with self.subTest(corrupt=corrupt), TemporaryDirectory() as folder:
