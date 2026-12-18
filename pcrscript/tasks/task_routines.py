@@ -147,8 +147,16 @@ class Schedule(ImageTask):
         # Full-frame orientation classification can rotate 9/9 into 6/6.
         # This field is upright; reread it without classification every time.
         value = self.ui.read_region(screen, roi, classify=False).find(r'\d+/\d+', roi, exact=True)
-        if value is None or value.score < .95:
+        if value is None:
             return None
+        if value.score < .95:
+            # The 3x upright reread can score just under .95 (0/9 at .949,
+            # 2026-12-10). It is upright, so a confident full-frame read of the
+            # same text cannot be a 6/9 rotation; their agreement suffices.
+            full = screen.find(r'\d+/\d+', roi, exact=True)
+            if (value.score < .9 or full is None or full.score < .95
+                    or normalized(full.text) != normalized(value.text)):
+                return None
         done, total = map(int, normalized(value.text).split('/'))
         return (done, total) if 0 <= done <= total <= 99 else None
 
@@ -222,6 +230,9 @@ class Schedule(ImageTask):
         screen = self.restore_counter(screen)
         before = self.completion(screen)
         if before is None:
+            # Leave the home page usable for the following tasks.
+            if self.book(screen):
+                self.ui.click(screen.find('关闭', (195, 450, 355, 515), exact=True))
             raise EventUIError('日程表“交给可可萝”完成数未核实，未提交一键自动')
         self.expected_total = before[1]
         if before[0] == before[1]:

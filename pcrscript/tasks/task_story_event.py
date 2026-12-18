@@ -21,6 +21,10 @@ from ..game_ui.event_layout import auto_advance_cancel
 HELP_TITLE = r'^[\u4e00-\u9fffA-Za-z·\s()（）]{6,60}$'
 
 
+
+# OCR reads the exchange title 兑 as 党 on some frames (2026-12-10).
+EXCHANGE_TITLE = "报酬[交兑党]换"
+
 class CampaignClean(TimeLimitTask):
     name = 'story'
     config_section = 'StoryEvent'
@@ -69,7 +73,7 @@ class CampaignClean(TimeLimitTask):
                 and s.find('小沙月敬启', (350, 100, 700, 250), exact=True)):
             self.ui.expect_click('关闭', (350, 440, 615, 515), exact=True)
             return True
-        if (s.find('报酬[交兑]换', (0, 0, 300, 65))
+        if (s.find('报酬[交兑党]换', (0, 0, 300, 65))
                 and s.find('获得的报酬将会直接增加到持有道具中', (250, 360, 780, 410))
                 and s.find('重置报酬', (480, 390, 720, 470), exact=True)):
             self.ui.save('exchange_receipt', s)
@@ -204,7 +208,7 @@ class CampaignClean(TimeLimitTask):
                 self.ui.save("unsupported_event", s)
                 self.log("当前为旧版或未适配的活动首页，跳过新版活动任务")
                 return False
-            if s.event_home or s.event_quests or s.find("报酬[交兑]换|回忆录|艾拉的世界|诗夏的世界", (0, 0, 300, 65)) or s.find("BOSS详情|队伍编组", (0, 0, 730, 70)):
+            if s.event_home or s.event_quests or s.find("报酬[交兑党]换|回忆录|艾拉的世界|诗夏的世界", (0, 0, 300, 65)) or s.find("BOSS详情|队伍编组", (0, 0, 730, 70)):
                 self.ui.save("event_entry", s)
                 return True
             if s.find("关卡一览", (300, 0, 700, 70)):
@@ -252,7 +256,7 @@ class CampaignClean(TimeLimitTask):
             if s.find("角色详情", (300, 0, 700, 70)):
                 self.ui.expect_click("确认", (320, 450, 650, 515), exact=True)
                 continue
-            if s.event_quests or s.story_list or s.find("活动任务|报酬[交兑]换|回忆录|艾拉的世界|诗夏的世界", (0, 0, 350, 70)):
+            if s.event_quests or s.story_list or s.find("活动任务|报酬[交兑党]换|回忆录|艾拉的世界|诗夏的世界", (0, 0, 350, 70)):
                 self.ui.click((32, 30))
             elif s.find("关卡一览", (300, 0, 700, 70)):
                 self.ui.expect_click("取消", (460, 440, 710, 520), exact=True)
@@ -777,7 +781,7 @@ class CampaignClean(TimeLimitTask):
             self.log("活动首页券余额为 0，跳过兑换")
             return
         self.ui.click(s.find("报酬[交兑]换", (180, 300, 350, 460)))
-        self.ui.wait(lambda s: s.find("报酬[交兑]换", (0, 0, 300, 65)), "活动兑换")
+        self.ui.wait(lambda s: s.find(EXCHANGE_TITLE, (0, 0, 300, 65)), "活动兑换")
         before = None
         total = 0
         for _ in range(80):
@@ -785,10 +789,13 @@ class CampaignClean(TimeLimitTask):
             s = self.ui.capture()
             if self.entry_dialog(s):
                 continue
-            if s.find("一键交换完毕|交换结果|获得报酬", (200, 100, 780, 250)):
+            if (s.find("一键交换完毕|交换结果|获得报酬", (200, 100, 780, 250))
+                    # The second receipt lists the items over the page and
+                    # names no title (2026-12-10).
+                    or s.find("获得的报酬将会直接增加到持有道具中", (200, 340, 760, 410))):
                 self.ui.expect_click("确认|确定|关闭", (250, 300, 730, 480), exact=True)
                 continue
-            if s.find("报酬[交兑]换", (0, 0, 300, 65)) and s.find("奖励券", (710, 420, 940, 470)):
+            if s.find(EXCHANGE_TITLE, (0, 0, 300, 65)) and s.find("奖励券", (710, 420, 940, 470)):
                 current = self.ui.number(s, (855, 423, 945, 465))
                 if current is None:
                     raise EventUIError("活动奖励券余额无法确认")
@@ -808,7 +815,7 @@ class CampaignClean(TimeLimitTask):
                 before = current
                 self.ui.save("exchange_plan", s)
                 self.ui.click(button, delay=1.5)
-            elif s.find("报酬[交兑]换", (0, 0, 300, 65)):
+            elif s.find(EXCHANGE_TITLE, (0, 0, 300, 65)):
                 item = s.find("确认|确定|关闭", (250, 350, 730, 480), exact=True)
                 if item:
                     self.ui.click(item)

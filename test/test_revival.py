@@ -100,6 +100,45 @@ class RevivalTests(unittest.TestCase):
         flow.exchange(already_open=True)
         self.assertEqual(ui.clicks, ['1次交换'])
 
+    def test_thin_single_balance_below_one_batch_uses_padded_read(self):
+        # Live 2026-12-10: balance 1, plain crops miss the thin "1"; batch grey.
+        def page(balance):
+            value = frame(('讨伐证交换',120,30),('讨伐证',780,444),('1次交换',612,363),('使用1张',611,399),
+                          ('100次交换',830,360),('使用100张',828,399),
+                          *(((str(balance),906,444),) if balance == 0 else ()))
+            value.blue_button = lambda item: item is not None and '1次' in normalized(item.text)
+            return value
+        flow, ui = self.exchange_runner([page(1), page(0)])
+        ui.number = lambda screen, roi: screen.number(roi)
+        ui.number_padded = Mock(return_value=1)
+        flow.exchange(already_open=True)
+        self.assertEqual(ui.clicks, ['1次交换'])
+        flow.hub.assert_called_once()
+        # A padded read outside 1..batch-1 stays unknown.
+        flow, ui = self.exchange_runner([page(1)])
+        ui.number = lambda screen, roi: screen.number(roi)
+        ui.number_padded = Mock(return_value=100)
+        with self.assertRaisesRegex(EventUIError, '余额无法确认'):
+            flow.exchange(already_open=True)
+        self.assertEqual(ui.clicks, [])
+        # Live 2026-12-10: balance 7 shows a live 7次交换; the read must equal it.
+        def live(balance, padded):
+            value = frame(('讨伐证交换',120,30),('讨伐证',780,444),('1次交换',612,363),('使用1张',611,399),
+                          ('7次交换',830,360),('使用7张',828,399))
+            value.blue_button = lambda item: item is not None
+            return value
+        for padded, clicks in ((7, ['7次交换']), (1, [])):
+            with self.subTest(padded=padded):
+                flow, ui = self.exchange_runner([live(7, padded), page(0)])
+                ui.number = lambda screen, roi: screen.number(roi)
+                ui.number_padded = Mock(return_value=padded)
+                if clicks:
+                    flow.exchange(already_open=True)
+                else:
+                    with self.assertRaisesRegex(EventUIError, '余额无法确认'):
+                        flow.exchange(already_open=True)
+                self.assertEqual(ui.clicks, clicks)
+
     def test_exchange_unexpected_debit_stops_before_next_click(self):
         flow, ui = self.exchange_runner([self.exchange_frame(184), self.exchange_frame(85,85)])
         with self.assertRaises(EventUIError):
@@ -211,6 +250,25 @@ class RevivalTests(unittest.TestCase):
             flow.sweep_hard()
         self.assertEqual(ui.clicks, ['困难', (380, 325), (25, 275), (25, 275), (940, 275), (940, 275), (940, 275)])
         flow.home.assert_called_once()
+
+    def test_late_sweep_receipt_swallowing_next_is_closed_and_next_repeated(self):
+        # Live 2026-12-10: the detail read 0/3 first, then 扫荡结果 opened over it.
+        def detail(n):
+            return frame((f'缪斯镇1-{n}',300,52),('剩余挑战次数',820,413),('0/3',880,413),('取消',667,455))
+        receipt = frame(('扫荡结果',480,40),('扫荡完成',480,200),('确认',480,480),
+                        ('缪斯镇1-2',300,52),('剩余挑战次数',820,413),('0/3',880,413))
+        flow, ui = self.sweep_flow([receipt, detail(2), detail(3)])
+        def wait(predicate, description, timeout=None, handle=None):
+            while True:
+                s = ui.capture()
+                if predicate(s):
+                    return s
+                handle(s)
+        ui.wait = wait
+        with patch('pcrscript.tasks.revival_map.event_layout', return_value=None):
+            s = flow.next_hard_stage(1, 2)
+        self.assertEqual(flow.detail_stage(s), (1, 3))
+        self.assertEqual(ui.clicks, [(940, 275), '确认', (940, 275)])
 
     def test_partial_hard_sweep_reports_stamina_short_after_recording(self):
         from pcrscript.tasks.revival_map import StaminaShort

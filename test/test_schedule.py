@@ -105,7 +105,18 @@ class ScheduleTests(TestCase):
         value.items = [item for item in value.items if item.text != '8/9']
         with self.assertRaisesRegex(EventUIError,'完成数未核实'):
             self.run_frames([value])
-        self.ui.click.assert_not_called()
+        # Only the book is closed for the following tasks; auto is not pressed.
+        self.assertEqual([call.args[0].text for call in self.ui.click.call_args_list], ['关闭'])
+
+    def test_agreeing_full_frame_read_accepts_a_reread_just_under_threshold(self):
+        # Live 2026-12-10: full frame 0/9 at .975, upright 3x reread 0/9 at .949.
+        weak = screen(('0/9',748,301), score=.949)
+        value = book(0)
+        report = self.run_frames([value, book(9)], upright={id(value):weak})
+        self.assertEqual((report['status'],report['completed'],report['total']), ('complete',9,9))
+        rotated = book(6,6)
+        with self.assertRaisesRegex(EventUIError,'完成数未核实'):
+            self.run_frames([rotated], upright={id(rotated):screen(('9/9',748,301), score=.949)})
 
     def test_resource_refill_confirmation_is_not_accepted(self):
         confirmation = screen(('回复体力',480,145), ('确认',589,372), blue=('确认',))

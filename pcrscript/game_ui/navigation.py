@@ -32,6 +32,17 @@ def exploration_list_exit(screen):
     return close if title and close and min(title.score, close.score) >= .95 else None
 
 
+def native_input_exit(screen):
+    """Android's edit strip left open by a stopped name search hides the
+    page's own buttons (2026-12-10 Luna Tower formation). Its 确定 only
+    commits the search text; afterwards the page's own exit is visible."""
+    confirm = screen.find('确定', (800, 450, 940, 530), exact=True)
+    if confirm is None or confirm.score < .95:
+        return None
+    strip = screen.image[440:540].reshape(-1, 3)
+    return confirm if float(strip.mean()) > 235 and float(strip.std()) < 40 else None
+
+
 def character_page_exit(screen):
     """角色强化 has a blue 确认 (level break) that a generic blue-button
     click would press, reopening the ring list; leave by the 我的主页 tab."""
