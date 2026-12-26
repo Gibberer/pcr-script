@@ -195,6 +195,17 @@ class Caravan(BaseTask):
                 # digit cannot be read; never invent the missing value.
                 self.ui.click((339, 388) if (left or 0) > (right or 0) else (620, 388))
                 return True
+            if s.find(r'可以额外前进\d+格', (100, 40, 350, 110)):
+                if not s.find('or', (420, 345, 530, 430), exact=True):
+                    return False  # The dice animation precedes the choice buttons.
+                left = self.ui.number(s, (285, 340, 400, 445))
+                right = self.ui.number(s, (565, 340, 680, 445))
+                if left is not None and right is not None and right <= left:
+                    raise EventUIError('同伴额外前进点数不符')
+                self.ui.save('companion_advance', s)
+                # The right side always carries the extra steps.
+                self.ui.click((620, 388))
+                return True
             reroll = s.find('重新投掷', (480, 300, 750, 485), exact=True)
             if reroll and s.find('可重掷1次骰子', (100, 40, 330, 110)):
                 value = self.ui.number(s, (285, 340, 400, 445))
@@ -232,6 +243,9 @@ class Caravan(BaseTask):
             self.ui.click(s.find('TOUCH[!！]?', (100, 100, 850, 440)))
             return True
         if s.find('获得料理|获得宝藏|获得抽奖券', (250, 15, 710, 180), exact=True):
+            return self.click_text(s, '关闭')
+        # Foods with an auxiliary effect hand out items right after eating.
+        if s.find('获得道具', (250, 15, 710, 180), exact=True) and s.find('收取了以下道具'):
             return self.click_text(s, '关闭')
         if s.find('食用确认', (250, 15, 710, 100), exact=True):
             if not helpful_food(s.text((240, 100, 720, 390))):

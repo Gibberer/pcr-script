@@ -33,7 +33,9 @@ def disabled_roll(screen: EventScreen) -> bool:
     """
     value = cv.cvtColor(screen.image, cv.COLOR_BGR2HSV)[:, :, 2]
     return bool(np.mean(value[334:382, 890:925] > 180) < .15
-            and np.mean(value[402:422, 711:780] > 180) > .6)
+            # Map art behind the translucent label lowers this below .6; a dim
+            # overlay takes it to about zero.
+            and np.mean(value[402:422, 711:780] > 180) > .4)
 
 
 def progress(screen: EventScreen) -> tuple[int | None, int | None]:
@@ -54,9 +56,16 @@ def fastest_turn(screen: EventScreen) -> int | None:
 
 def helpful_food(text: str) -> bool:
     text = normalized(text)
+    # A random event can open pages the task has never seen, whatever its
+    # auxiliary effect promises.
+    if '触发随机事件' in text:
+        return False
     return bool(re.search('跳过下个回合的计数', text)
                 or re.search('移动时可跳过里程格子', text)
                 or re.search('可跳过料理格子移动', text)
+                or re.search('移动时可跳过(?:宝藏|料理)格子', text)
+                or re.search('接下来的[1-9]次掷骰只会掷出4[、,，]?5或6', text)
+                or re.search('下次掷骰时[，,]?可以多前进[1-9]格', text)
                 or re.search('下次投掷骰子时[，,]?会多走[1-9]个格子', text)
                 or re.search('点数必定为[“"「]?[5-9]', text))
 
@@ -64,4 +73,4 @@ def helpful_food(text: str) -> bool:
 def surplus_food(text: str) -> bool:
     text = normalized(text)
     return not helpful_food(text) and bool(re.search(
-        '开启品级[123]的里程商店|能够当场获得3个珍贵的未鉴定|将所有.*里程格子.*变为品级3', text))
+        '开启品级[123]的里程商店|能够当场获得3个珍贵的未鉴定|将所有.*里程格子.*变为品级3|触发随机事件|里程获得量提升', text))

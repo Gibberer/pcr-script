@@ -47,6 +47,12 @@ class CaravanTests(TestCase):
             self.assertFalse(disabled_roll(s))
             s.image[334:382,890:925]=cv.imread(str(fixtures/'die_disabled.png'))
             self.assertTrue(disabled_roll(s))
+            # Darker map art behind part of the label is not a dim overlay.
+            covered=EventScreen(s.image.copy(),s.items)
+            covered.image[402:422,711:732]=60
+            ratio=(covered.image[402:422,711:780].max(axis=2)>180).mean()
+            self.assertTrue(.4<ratio<.6,ratio)
+            self.assertTrue(disabled_roll(covered))
             tooltip=EventScreen(s.image,s.items+screen(('未持有骰子。',480,235)).items)
             r.ui.capture.side_effect=[s,tooltip,s]
             result=r.run()
@@ -55,6 +61,28 @@ class CaravanTests(TestCase):
             # A dim overlay cannot authorize a query of the roll button.
             s.image[402:422,711:780]//=2
             self.assertFalse(disabled_roll(s))
+
+    def test_food_item_receipt_is_closed(self):
+        with TemporaryDirectory() as folder:
+            r=self.runner(folder)
+            receipt=screen(('获得道具',479,42),('收取了以下道具。',475,78),('抽奖券×1',377,147),('关闭',478,479))
+            self.assertTrue(r.modal(receipt))
+            self.assertEqual(r.ui.click.call_args.args[0].text,'关闭')
+            r.ui.click.reset_mock()
+            self.assertFalse(r.modal(screen(('获得道具',479,42),('关闭',478,479))))
+            r.ui.click.assert_not_called()
+
+    def test_season_food_wording(self):
+        for text in ('接下来的2次掷骰只会掷出4、5或6。',
+                     '移动时可跳过宝藏格子。效果持续3回合。',
+                     '下次停在里程格子上时，里程获得量提升200%。辅助 下次掷骰时，可以多前进2格。'):
+            self.assertTrue(helpful_food(text), text)
+            self.assertFalse(surplus_food(text), text)
+        for text in ('触发随机事件。辅助 下次投掷骰子时，会多走1个格子。',
+                     '下次停在里程格子上时，里程获得量提升200%。辅助 获得500里程。'):
+            self.assertFalse(helpful_food(text), text)
+            self.assertTrue(surplus_food(text), text)
+        self.assertFalse(helpful_food('接下来的2次掷骰只会掷出1、2或3。'))
 
     def test_shifted_entry_recovered_by_local_read(self):
         with TemporaryDirectory() as folder, patch('pcrscript.tasks.task_caravan.time.sleep'):
@@ -238,6 +266,17 @@ class CaravanTests(TestCase):
             self.assertTrue(r.modal(s))
             r.ui.click.assert_called_with((620,388))
             self.assertFalse(r.modal(screen(('同伴效果发生！',220,30),('应用骰子的正面或反面',220,85))))
+
+    def test_companion_extra_step_chooses_advanced_side(self):
+        with TemporaryDirectory() as folder:
+            r=self.runner(folder)
+            title=(('同伴效果发生！',200,30),('如果掷出的骰子点数为偶数，',225,70),('可以额外前进1格',193,86))
+            self.assertFalse(r.modal(screen(*title)))
+            r.ui.click.assert_not_called()
+            self.assertTrue(r.modal(screen(*title,('2',332,390),('or',480,390),('3',620,391))))
+            r.ui.click.assert_called_once_with((620,388))
+            with self.assertRaisesRegex(EventUIError,'额外前进'):
+                r.modal(screen(*title,('3',332,390),('or',480,390),('2',620,391)))
 
     def test_reward_dice_counted_once_even_on_repeated_frame(self):
         with TemporaryDirectory() as folder, patch('pcrscript.tasks.task_caravan.time.sleep'):
