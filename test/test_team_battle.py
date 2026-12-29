@@ -8,10 +8,10 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from pcrscript.game_ui.screen import EventScreen, EventUI, EventUIError, TextBox
-from pcrscript.game_ui.team_battle import Boss, boss_detail, can_repeat, can_repeat_clear_time, map_bosses, meets_reference, parse_remaining_time, priority, recommendation_damage, recommendation_time, result_damage, validate_counter_transition
+from pcrscript.game_ui.team_battle import Boss, boss_detail, can_repeat, can_repeat_clear_time, damage_percent, map_bosses, meets_reference, parse_remaining_time, priority, recommendation_damage, recommendation_time, result_damage, validate_counter_transition
 from pcrscript.news import _query_clan_battle
 from pcrscript.tasks.base import Event
-from pcrscript.tasks.task_team_battle import BossChanged, ORPHAN_EXTENSION, REBUILD_EXTENSION, TaskDeadline, TeamBattle, validate_options
+from pcrscript.tasks.task_team_battle import BossChanged, ORPHAN_EXTENSION, REBUILD_EXTENSION, StageAdvanced, TaskDeadline, TeamBattle, validate_options
 
 
 def box(text, x, y, score=1.0):
@@ -1025,6 +1025,95 @@ class TeamBattleTests(unittest.TestCase):
         self.assertEqual(task.battle.call_count, 4)
         self.assertEqual(report['status'], 'partial')
         self.assertIn('剩余2次挑战需人工出刀', report['pending'][0])
+
+    def test_damage_branch_uses_carried_extension_after_normal_attacks(self):
+        flow, task, far, near = self.damage_task([150_000_000, 160_000_000])
+        # Three battles already settled in stage C, one normal and one
+        # extension attempt left: battles must not count as normal attacks.
+        task.report.update(battles=[{}, {}, {}], normal_attacks=2, extension_attacks=1)
+        task.extension_time = 80
+        task.counts = Mock(side_effect=[(1, 1), (0, 1)])
+        task.real_attack = Mock(side_effect=[
+            dict(team_key='team-0', cp_after=0, extension_after=1),
+            dict(team_key='team-1', cp_after=0, extension_after=0)])
+        report = flow.run()
+        normal, extended = task.real_attack.call_args_list
+        self.assertIsNone(normal.kwargs['wanted'])
+        self.assertIsNone(normal.kwargs['available_time'])
+        self.assertEqual(extended.kwargs['wanted'], REBUILD_EXTENSION)
+        self.assertEqual(extended.kwargs['available_time'], 80)
+        self.assertEqual([c.kwargs['use_extension'] for c in task.recommendation.call_args_list], [False, True])
+        self.assertEqual([c.kwargs['use_extension'] for c in task.battle.call_args_list], [False, True])
+        self.assertEqual((report['normal_attacks'], report['extension_attacks']), (3, 2))
+        self.assertEqual(task.spent, {'team-0', 'team-1'})
+        self.assertEqual(report['status'], 'complete')
+
+    def test_extension_standard_falls_faster_than_available_time(self):
+        self.assertEqual(damage_percent(70), 70)
+        self.assertEqual(damage_percent(70, 90), 70)
+        self.assertEqual(damage_percent(70, 80), 55.3)
+        self.assertEqual(damage_percent(70, 45), 17.5)
+        task = TeamBattle.__new__(TeamBattle)
+        task.options = {'damage_reference_percent': 70}
+        task.damage_results = {'team-1': 120_000_000}
+        self.assertTrue(task.known_short('team-1', 200_000_000))
+        self.assertFalse(task.known_short('team-1', 200_000_000, 80))
+        # 112M of 200M misses the 90s standard but passes an 80s extension.
+        for cp, extension, attacked in ((1, 0, False), (0, 1, True)):
+            with self.subTest(extension=extension):
+                flow, task, far, near = self.damage_task([112_000_000]*4, cp=cp)
+                task.extension_time = 80
+                task.counts = Mock(return_value=(cp, extension))
+                flow.run()
+                self.assertEqual(task.real_attack.called, attacked)
+
+    def test_cancelled_formation_closes_extension_choice_before_the_list(self):
+        image = np.zeros((540,960,3),np.uint8)
+        choice = EventScreen(image, [box('确认使用延长时间',480,43), box('关闭',478,479)])
+        listed = EventScreen(image, [box('推荐编组',480,43)])
+        for frames in ([listed], [choice, listed]):
+            with self.subTest(frames=len(frames)):
+                task = TeamBattle.__new__(TeamBattle)
+                pending = list(frames)
+                def wait(accept, description, **kwargs):
+                    screen = pending.pop(0)
+                    self.assertTrue(accept(screen))
+                    return screen
+                task.ui = Mock(wait=Mock(side_effect=wait))
+                self.assertIs(task.back_to_recommendations('返回'), listed)
+                self.assertEqual(task.ui.expect_click.call_count, len(frames)-1)
+
+    def test_damage_branch_keeps_extension_without_a_passing_team(self):
+        flow, task, far, near = self.damage_task([1]*4, cp=0)
+        task.extension_time = 80
+        task.counts = Mock(return_value=(0, 1))
+        report = flow.run()
+        task.real_attack.assert_not_called()
+        self.assertEqual(report['status'], 'partial')
+        self.assertIn('剩余1次延长需人工处理', report['pending'][0])
+
+    def test_stage_d_reached_mid_run_continues_with_damage_attacks(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                task = TeamBattle.__new__(TeamBattle)
+                task.options = {'max_real_attacks': 3, 'simulation_only': False, 'damage_attacks': enabled}
+                task.report = {'status': 'running', 'pending': [], 'battles': []}
+                task.carry = {'team_key': 'team-2'}
+                task.spent = {'team-1'}
+                task.event_valid = Mock(return_value=True)
+                task.enter = Mock(return_value=object())
+                task.settle_on_map = task.save_report = Mock()
+                task.kill_attacks = Mock(side_effect=StageAdvanced('第4阶段'))
+                with patch('pcrscript.tasks.team_battle_damage.DamageAttacks') as damage:
+                    damage.return_value.run.return_value = {'status': 'complete'}
+                    result = task.run(event=object())
+                if enabled:
+                    self.assertEqual(result, {'status': 'complete'})
+                    self.assertEqual(task.spent, {'team-1', 'team-2'})
+                    self.assertEqual(task.enter.call_count, 2)
+                else:
+                    damage.assert_not_called()
+                    self.assertEqual(result['status'], 'partial')
 
     def test_damage_rehearsal_runs_without_attempts_and_spends_nothing(self):
         flow, task, far, near = self.damage_task([150_000_000, 100_000_000, 160_000_000, 170_000_000], cp=0)

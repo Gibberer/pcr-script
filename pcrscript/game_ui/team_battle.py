@@ -140,7 +140,19 @@ def normal_simulation_ready(boss: Boss, simulation: dict) -> bool:
     return not boss.full or can_repeat(simulation.get('remaining'))
 
 
-def damage_simulation_ready(boss: Boss, simulation: dict, reference: int | None, percent: int) -> bool:
+def damage_percent(percent: int, seconds: int | None = None) -> float:
+    """Reference standard for the available battle time.
+
+    References come from full 90s battles. Buffs stack, so damage grows
+    faster than time: with output rising linearly the total follows time
+    squared, and a slightly shorter extension loses the strongest seconds.
+    """
+    if seconds is None or seconds >= NORMAL_SECONDS:
+        return percent
+    return round(percent*(max(seconds, 0)/NORMAL_SECONDS)**2, 1)
+
+
+def damage_simulation_ready(boss: Boss, simulation: dict, reference: int | None, percent: float) -> bool:
     """Stage D and above: a damage attack passes on a kill or on simulated
     damage within ``percent`` of the recommendation's reference damage."""
     if simulation.get('win') is True:

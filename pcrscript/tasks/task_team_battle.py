@@ -22,7 +22,7 @@ from ..game_ui.avatar_assets import read_json
 from ..constants import SERVER_TIMEZONE
 from ..game_ui.screen import EventUI, EventUIError, normalized
 from ..game_ui.special_equipment import auto_equip_special, cancel_special_equipment
-from ..game_ui.team_battle import Boss, boss_detail, can_repeat, can_repeat_clear_time, map_bosses, map_stage, map_ready, meets_reference, normal_simulation_ready, parse_remaining_time, priority, recommendation_damage, recommendation_time, result_damage, validate_counter_transition
+from ..game_ui.team_battle import Boss, boss_detail, can_repeat, can_repeat_clear_time, damage_percent, map_bosses, map_stage, map_ready, meets_reference, normal_simulation_ready, parse_remaining_time, priority, recommendation_damage, recommendation_time, result_damage, validate_counter_transition
 from ..run_session import clock as time, atomic_json
 
 
@@ -51,6 +51,10 @@ class AttackVoided(BossChanged):
 
 class TaskDeadline(EventUIError):
     """The task budget expired between safe actions."""
+
+
+class StageAdvanced(TaskDeadline):
+    """The guild entered stage D mid-run, before the next attack was sent."""
 
 
 ORPHAN_EXTENSION = '__visible_extension_team__'
@@ -444,12 +448,13 @@ class TeamBattle(TimeLimitTask):
         enlarged = self.ui.read_region(screen, roi)
         return bool(enlarged.find('参加团队|限制实战', roi))
 
-    def known_short(self, names, reference) -> bool:
+    def known_short(self, names, reference, seconds=None) -> bool:
         """This run already simulated these five below the damage standard."""
         best = getattr(self, 'damage_results', {}).get(names)
         if best is None:
             return False
-        return best*100 < reference*self.options.get('damage_reference_percent', 70)
+        return best*100 < reference*damage_percent(
+            self.options.get('damage_reference_percent', 70), seconds)
 
     def recommendation_signature(self, screen, button):
         center = button.center[1]-33
@@ -634,7 +639,7 @@ class TeamBattle(TimeLimitTask):
                         continue
                     # The damage-sorted list ends in low-level records: passing
                     # 70% of a tiny reference must not spend an attack.
-                    if (self.damage_mode and not use_extension and boss_max
+                    if (self.damage_mode and boss_max
                             and reference*100 < boss_max*self.options.get('damage_min_reference_percent', 5)):
                         self.reject_recommendation('参考伤害低于首领最大血量下限', reference_damage=reference,
                                                    maximum_hp=boss_max)
@@ -696,7 +701,7 @@ class TeamBattle(TimeLimitTask):
                         if not close:
                             raise EventUIError('推荐队伍不可用弹窗缺少可识别关闭按钮')
                         self.ui.click(close)
-                        self.ui.wait(lambda s: s.find('推荐编组', (380, 15, 570, 70), exact=True), '推荐队伍不可用返回')
+                        self.back_to_recommendations('推荐队伍不可用返回')
                         continue
                     names = self.team(formation)
                     reason = None
@@ -708,7 +713,8 @@ class TeamBattle(TimeLimitTask):
                         reason = '同一五头像队伍已经模拟'
                     elif self.unavailable_team(names):
                         reason = '头像与本次已参战成员重复'
-                    elif self.damage_mode and self.known_short(names, reference):
+                    elif self.damage_mode and self.known_short(
+                            names, reference, self.extension_time if use_extension else None):
                         # A simulation is ~90 s: never repeat one that fell short.
                         reason = '本次运行已模拟且伤害不足'
                     elif self.restricted_words != '未持有' and self.used_member_marked(formation):
@@ -724,7 +730,7 @@ class TeamBattle(TimeLimitTask):
                     self.log('推荐队伍跳过：'+reason)
                     self.tried.add(signature)
                     self.ui.expect_click('取消', (630, 425, 775, 500), exact=True)
-                    screen = self.ui.wait(lambda s: s.find('推荐编组', (380, 15, 570, 70), exact=True), '返回推荐编组')
+                    screen = self.back_to_recommendations('返回推荐编组')
                 if self.recommendation_at_end(self.ui.capture(), up=True):
                     break
                 if self.scroll_recommendations(up=True):
@@ -757,6 +763,19 @@ class TeamBattle(TimeLimitTask):
                     raise EventUIError('更新后推荐列表超过回顶部上限')
         self.ui.expect_click('关闭', (375, 445, 585, 510), exact=True)
         return None
+
+    def back_to_recommendations(self, description):
+        """Return to the list after leaving a recommended formation.
+
+        While an extension is held, 「取消」 goes back to the challenge choice
+        that opened the formation (2026-12-29), covering the list title."""
+        listed = lambda s: s.find('推荐编组', (380, 15, 570, 70), exact=True)
+        choice = lambda s: s.find('确认使用延长时间', (300, 0, 650, 75), exact=True)
+        screen = self.ui.wait(lambda s: listed(s) or choice(s), description)
+        if choice(screen):
+            self.ui.expect_click('关闭', (375, 445, 585, 510), exact=True)
+            screen = self.ui.wait(listed, description)
+        return screen
 
     def equipped(self, names):
         result = auto_equip_special(self.ui, list(self.teams[names]['labels']))
@@ -1006,8 +1025,9 @@ class TeamBattle(TimeLimitTask):
         number = int(match[1]) if match else ord(re.search('[A-Z]', value)[0])-ord('A')+1
         self.report['stage'] = value
         if number > 3 and not self.damage_mode:
-            # The guild crossed into stage D mid-run: the kill-only plan is void.
-            raise TaskDeadline(f'{value}超出A/B/C低难度范围；下次运行按D阶段伤害刀处理')
+            # The guild crossed into stage D mid-run: the kill-only plan is
+            # void and run() continues with the damage-attack branch.
+            raise StageAdvanced(f'{value}超出A/B/C低难度范围，停止击杀刀流程')
         if number <= 3 and self.damage_mode:
             raise TaskDeadline(f'{value}不是D阶段，停止伤害刀')
 
@@ -1204,6 +1224,151 @@ class TeamBattle(TimeLimitTask):
         self.report['status'] = 'complete' if not self.report['pending'] else 'partial'
         return self.report
 
+    def kill_attacks(self):
+        """A/B/C stages: normal kills, each followed by its extension."""
+        changed_retries = 0
+        remaining_counts = None
+        for _ in range(self.options['max_real_attacks']*2+3):
+            self.check_deadline()
+            self.report_progress(f"团队战 · 已完成 {self.report['attempts']} 次实战",
+                                 self.report['attempts'], self.options['max_real_attacks']*2)
+            screen = self.map()
+            cp, extension = self.counts(screen)
+            self.report['remaining_normal'] = cp
+            self.report['remaining_extension'] = extension
+            remaining_counts = (cp, extension)
+            if extension == 0:
+                self.remember_extension_target()
+            if cp == 0 and extension == 0:
+                break
+            if self.report['attempts'] >= self.options['max_real_attacks']*2:
+                break
+            screen, bosses = self.wait_bosses(screen)
+            if not bosses:
+                self.report['pending'].append('地图未出现可识别的首领轮次，可能仍在等待行会进度刷新')
+                break
+            cp, extension = self.counts(screen)
+            self.report['remaining_normal'] = cp
+            self.report['remaining_extension'] = extension
+            remaining_counts = (cp, extension)
+            if cp == 0 and extension == 0:
+                break
+            if self.carry:
+                candidates = self.extension_candidates(bosses, self.carry)
+                changed = False
+                for boss in candidates:
+                    if extension == 0:
+                        break
+                    try:
+                        row = self.try_boss(boss, cp, extension, self.carry['team_key'],
+                                            self.carry['remaining'])
+                    except BossChanged:
+                        changed = True
+                        break
+                    if row:
+                        self.report['extension_attacks'] += 1
+                        self.spent.add(self.carry['team_key'])
+                        self.carry = None
+                        if not row['win']:
+                            self.report['pending'].append('延长挑战实战未击败首领；已对账消耗，继续核对剩余普通次数')
+                        break
+                if changed:
+                    changed_retries += 1
+                    if changed_retries > 3:
+                        self.report['pending'].append('行会进度连续改变首领，已停止使用过期模拟结果')
+                        break
+                    continue
+                if self.carry is None:
+                    continue
+                self.report['pending'].append('延长挑战未找到同队伍可安全击杀的首领')
+                break
+            if extension:
+                if extension != 1:
+                    self.report['pending'].append('延长挑战队伍不唯一，无法安全接续')
+                    break
+                changed = False
+                selected = None
+                for boss in self.extension_candidates(bosses):
+                    try:
+                        wanted = REBUILD_EXTENSION if self.options.get('rebuild_extension') else ORPHAN_EXTENSION
+                        selected = self.try_boss(boss, cp, extension, wanted)
+                    except BossChanged:
+                        changed = True
+                        break
+                    if selected:
+                        break
+                if changed:
+                    changed_retries += 1
+                    if changed_retries > 3:
+                        self.report['pending'].append('行会进度连续改变首领，已停止使用过期模拟结果')
+                        break
+                    continue
+                if selected:
+                    self.report['extension_attacks'] += 1
+                    self.spent.add(selected['team_key'])
+                    if not selected['win']:
+                        self.report['pending'].append('延长挑战实战未击败首领；已对账消耗，继续核对剩余普通次数')
+                    continue
+                self.report['pending'].append('延长挑战未找到可安全完成的首领；已参战队伍保留在游戏内')
+                break
+            if cp == 0 or self.report['normal_attacks'] >= self.options['max_real_attacks']:
+                break
+            minimum = min(b.lap for b in bosses)
+            ordered = sorted(bosses, key=lambda b: priority(b, minimum), reverse=True)
+            selected = None
+            changed = False
+            for boss in ordered:
+                if boss.full and boss.lap+1 > minimum+2:
+                    continue
+                try:
+                    selected = self.try_boss(boss, cp, extension)
+                except BossChanged:
+                    changed = True
+                    break
+                if selected:
+                    break
+            if changed:
+                changed_retries += 1
+                if changed_retries > 3:
+                    self.report['pending'].append('行会进度连续改变首领，已停止使用过期模拟结果')
+                    break
+                continue
+            if selected is None:
+                counts = self.report.get('candidate_rejections', {})
+                detail = '；累计淘汰：'+ '、'.join(f'{k}{v}条' for k, v in sorted(counts.items())) if counts else ''
+                self.report['pending'].append('当前首领均无可核验的击杀队伍；A/B/C阶段阵容远超首领时通常有解，'
+                                              '请先排查识别或页面异常'+detail)
+                break
+            self.report['normal_attacks'] += 1
+            if not selected['win']:
+                self.spent.add(selected['team_key'])
+                continue
+            if selected['extension_after'] > extension and can_repeat(selected['simulation']['remaining']):
+                self.carry = selected
+            else:
+                self.spent.add(selected['team_key'])
+        else:
+            self.report['pending'].append('团队战达到安全战斗上限')
+        if remaining_counts != (0, 0) and not self.report['pending']:
+            self.report['pending'].append('仍有未完成挑战次数')
+        self.report['status'] = 'complete' if not self.report['pending'] else 'partial'
+        return self.report
+
+    def continue_with_damage(self):
+        """Stage D began mid-run: keep the counts already reconciled and use
+        the remaining attempts in the damage branch."""
+        from .team_battle_damage import DamageAttacks
+        self.log('行会已进入D阶段，剩余次数改按伤害刀处理')
+        if self.carry:
+            # The kill is settled, so its members are used even though the
+            # returned time has not been played.
+            self.spent.add(self.carry['team_key'])
+            self.carry = None
+        # The stage is read on a boss detail page; walk back to the map.
+        if self.enter() is None:
+            raise EventUIError('阶段变化后未能返回团队战地图')
+        return DamageAttacks(self).run()
+
     def run(self, event: Event | None = None):
         try:
             self.report_progress('检查团队战开放状态与地图')
@@ -1230,133 +1395,12 @@ class TeamBattle(TimeLimitTask):
                 return DamageAttacks(self).run()
             if self.options['simulation_only']:
                 return self.rehearse()
-            changed_retries = 0
-            remaining_counts = None
-            for _ in range(self.options['max_real_attacks']*2+3):
-                self.check_deadline()
-                self.report_progress(f"团队战 · 已完成 {self.report['attempts']} 次实战",
-                                     self.report['attempts'], self.options['max_real_attacks']*2)
-                screen = self.map()
-                cp, extension = self.counts(screen)
-                self.report['remaining_normal'] = cp
-                self.report['remaining_extension'] = extension
-                remaining_counts = (cp, extension)
-                if extension == 0:
-                    self.remember_extension_target()
-                if cp == 0 and extension == 0:
-                    break
-                if self.report['attempts'] >= self.options['max_real_attacks']*2:
-                    break
-                screen, bosses = self.wait_bosses(screen)
-                if not bosses:
-                    self.report['pending'].append('地图未出现可识别的首领轮次，可能仍在等待行会进度刷新')
-                    break
-                cp, extension = self.counts(screen)
-                self.report['remaining_normal'] = cp
-                self.report['remaining_extension'] = extension
-                remaining_counts = (cp, extension)
-                if cp == 0 and extension == 0:
-                    break
-                if self.carry:
-                    candidates = self.extension_candidates(bosses, self.carry)
-                    changed = False
-                    for boss in candidates:
-                        if extension == 0:
-                            break
-                        try:
-                            row = self.try_boss(boss, cp, extension, self.carry['team_key'],
-                                                self.carry['remaining'])
-                        except BossChanged:
-                            changed = True
-                            break
-                        if row:
-                            self.report['extension_attacks'] += 1
-                            self.spent.add(self.carry['team_key'])
-                            self.carry = None
-                            if not row['win']:
-                                self.report['pending'].append('延长挑战实战未击败首领；已对账消耗，继续核对剩余普通次数')
-                            break
-                    if changed:
-                        changed_retries += 1
-                        if changed_retries > 3:
-                            self.report['pending'].append('行会进度连续改变首领，已停止使用过期模拟结果')
-                            break
-                        continue
-                    if self.carry is None:
-                        continue
-                    self.report['pending'].append('延长挑战未找到同队伍可安全击杀的首领')
-                    break
-                if extension:
-                    if extension != 1:
-                        self.report['pending'].append('延长挑战队伍不唯一，无法安全接续')
-                        break
-                    changed = False
-                    selected = None
-                    for boss in self.extension_candidates(bosses):
-                        try:
-                            wanted = REBUILD_EXTENSION if self.options.get('rebuild_extension') else ORPHAN_EXTENSION
-                            selected = self.try_boss(boss, cp, extension, wanted)
-                        except BossChanged:
-                            changed = True
-                            break
-                        if selected:
-                            break
-                    if changed:
-                        changed_retries += 1
-                        if changed_retries > 3:
-                            self.report['pending'].append('行会进度连续改变首领，已停止使用过期模拟结果')
-                            break
-                        continue
-                    if selected:
-                        self.report['extension_attacks'] += 1
-                        self.spent.add(selected['team_key'])
-                        if not selected['win']:
-                            self.report['pending'].append('延长挑战实战未击败首领；已对账消耗，继续核对剩余普通次数')
-                        continue
-                    self.report['pending'].append('延长挑战未找到可安全完成的首领；已参战队伍保留在游戏内')
-                    break
-                if cp == 0 or self.report['normal_attacks'] >= self.options['max_real_attacks']:
-                    break
-                minimum = min(b.lap for b in bosses)
-                ordered = sorted(bosses, key=lambda b: priority(b, minimum), reverse=True)
-                selected = None
-                changed = False
-                for boss in ordered:
-                    if boss.full and boss.lap+1 > minimum+2:
-                        continue
-                    try:
-                        selected = self.try_boss(boss, cp, extension)
-                    except BossChanged:
-                        changed = True
-                        break
-                    if selected:
-                        break
-                if changed:
-                    changed_retries += 1
-                    if changed_retries > 3:
-                        self.report['pending'].append('行会进度连续改变首领，已停止使用过期模拟结果')
-                        break
-                    continue
-                if selected is None:
-                    counts = self.report.get('candidate_rejections', {})
-                    detail = '；累计淘汰：'+ '、'.join(f'{k}{v}条' for k, v in sorted(counts.items())) if counts else ''
-                    self.report['pending'].append('当前首领均无可核验的击杀队伍；A/B/C阶段阵容远超首领时通常有解，'
-                                                  '请先排查识别或页面异常'+detail)
-                    break
-                self.report['normal_attacks'] += 1
-                if not selected['win']:
-                    self.spent.add(selected['team_key'])
-                    continue
-                if selected['extension_after'] > extension and can_repeat(selected['simulation']['remaining']):
-                    self.carry = selected
-                else:
-                    self.spent.add(selected['team_key'])
-            else:
-                self.report['pending'].append('团队战达到安全战斗上限')
-            if remaining_counts != (0, 0) and not self.report['pending']:
-                self.report['pending'].append('仍有未完成挑战次数')
-            self.report['status'] = 'complete' if not self.report['pending'] else 'partial'
-            return self.report
+            try:
+                return self.kill_attacks()
+            except StageAdvanced:
+                if not self.options.get('damage_attacks', True):
+                    raise
+            return self.continue_with_damage()
         except TaskDeadline as error:
             self.settle_on_map()
             if self.report.get('in_flight'):
