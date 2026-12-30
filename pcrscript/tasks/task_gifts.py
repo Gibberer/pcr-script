@@ -173,7 +173,16 @@ class GetGift(BaseTask):
                         return self.report
                     raise EventUIError("无法确认礼物箱是否已收取完毕")
                 self.ui.click(button)
-                self.ui.wait(lambda s: s.find("收取礼物", (240, 20, 720, 70), exact=True), "收取确认")
+                # The refreshed list may dim the button just after it was read
+                # as available; such a click submits nothing.
+                def dimmed(frame):
+                    button = frame.find("全部收取", (700, 440, 930, 515), exact=True)
+                    return (frame.find("礼物箱", (300, 20, 660, 65), exact=True)
+                            and button is not None and not frame.blue_button(button))
+                s = self.ui.wait(lambda s: s.find("收取礼物", (240, 20, 720, 70), exact=True)
+                                 or dimmed(s), "收取确认")
+                if not s.find("收取礼物", (240, 20, 720, 70), exact=True):
+                    continue
                 self.ui.expect_click("确认", (480, 440, 710, 515), exact=True)
                 # Confirmation and success share the same title. The success
                 # body and single centered OK distinguish it from a proposal.

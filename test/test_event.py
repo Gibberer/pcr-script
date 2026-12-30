@@ -11,6 +11,8 @@ import subprocess
 import cv2 as cv
 import numpy as np
 
+from ui_fixtures import screen as synthetic_screen
+from pcrscript.game_ui.navigation import data_download_confirm
 from pcrscript.game_ui.screen import EventScreen, TextBox, EventUIError, EventUI
 from pcrscript.tasks.event_battle import boss_cleared, boss_mode, quest_stars, EventBattles, EventCombat
 from pcrscript.tasks.event_formation import EventFormation, count_stars, search_text_confirmed, search_input_confirmation
@@ -1191,6 +1193,21 @@ class WorkflowTests(TestCase):
         self.assertTrue(r.enter())
         self.assertEqual(r.ui.clicks, [(32, 30), "剧情活动"])
 
+    def test_new_event_data_download_is_confirmed_only_without_voice_choice(self):
+        base = (('数据下载', 480, 147), ('即将下载新增数据。', 480, 248), ('(19.86 MB)', 480, 270),
+                ('取消', 370, 371), ('确认', 589, 371))
+        prompt = synthetic_screen(*base, blue=('确认',))
+        self.assertEqual(data_download_confirm(prompt).center, (589, 371))
+        self.assertIsNone(data_download_confirm(synthetic_screen(*base)))
+        self.assertIsNone(data_download_confirm(
+            synthetic_screen(*base, ('是否播放语音？', 480, 300), blue=('确认',))))
+        self.assertIsNone(data_download_confirm(
+            synthetic_screen(('购买体力', 480, 147), *base[1:], blue=('确认',))))
+        r = object.__new__(CampaignClean)
+        r.ui = Mock()
+        self.assertTrue(r.entry_dialog(prompt))
+        self.assertEqual(r.ui.click.call_args.args[0].center, (589, 371))
+
     def test_daily_login_receipt_is_closed_before_enter_or_home(self):
         for method in ("enter", "home"):
             with self.subTest(method=method):
@@ -1325,6 +1342,52 @@ class WorkflowTests(TestCase):
         self.assertEqual(r.report['event_identity']['basis'], 'live_help_and_home')
         self.assertEqual(r.options['sources']['aliases'], ['炼狱的名侦探', '全部成为W'])
 
+    def test_unreadable_latin_logo_needs_full_catalogue_help_and_exact_subtitle(self):
+        catalogue = '剧情活动：Synthetic -retake\u3000 合成的黎明之标'
+        cases = (('合成的黎明之标', 'Synthetic -retake 合成的黎明之标', catalogue, True),
+                 ('一合成的黎明之标', 'Synthetic -retake 合成的黎明之标', catalogue, True),
+                 ('新合成的黎明之标', 'Synthetic -retake 合成的黎明之标', catalogue, False),
+                 ('合成的黄昏之标', 'Synthetic -retake 合成的黎明之标', catalogue, False),
+                 ('合成的黎明之标', 'Synthetic -retake 合成的黎明之标', '剧情活动：另一个 合成的黎明之标', False),
+                 ('合成的黎明之标', 'Synthetic -retake 合成的黎明之标', None, False))
+        for subtitle, heading, name, valid in cases:
+            home = frame(('Sgmfhctjk', 480, 336), (subtitle, 480, 411),
+                         ('举办时间:12/30', 480, 445), ('帮助', 920, 50))
+            help_page = frame(('帮助', 480, 40), (heading, 480, 173), ('关闭', 480, 480))
+            r = CampaignClean.__new__(CampaignClean)
+            r.home = Mock(return_value=home); r.options = {}; r.report = {}
+            r.ui = Mock(capture=Mock(return_value=help_page), wait=Mock(return_value=help_page))
+            with self.subTest(subtitle=subtitle, name=name), \
+                    patch('pcrscript.tasks.task_story_event.time.sleep'), \
+                    patch('pcrscript.news.fetch_event_news', return_value=SimpleNamespace(
+                        hatsune=name and SimpleNamespace(name=name))):
+                if valid:
+                    self.assertEqual(r.event_identity(), 'Synthetic-retake合成的黎明之标')
+                    self.assertEqual(r.options['sources']['aliases'], ['合成的黎明之标'])
+                else:
+                    with self.assertRaisesRegex(EventUIError, '帮助标题与首页不一致'):
+                        r.event_identity()
+
+    def test_event_identity_rereads_frames_missing_help_or_with_extra_logo_line(self):
+        def home(*extra, helped=True):
+            rows = [('合成主标题', 480, 310), ('合成副标题', 480, 400), ('举办时间:12/30', 480, 445), *extra]
+            return frame(*rows, *([('帮助', 920, 50)] if helped else []))
+        help_page = frame(('帮助', 480, 40), ('合成主标题合成副标题', 480, 175), ('关闭', 480, 480))
+        noisy = home(('Ceboo', 478, 360))
+        for frames, message in (([noisy, home(), home(helped=False), home()], None),
+                                ([noisy] * 8, '中文标题未能唯一确认'),
+                                ([home(helped=False)] * 7, '帮助入口未确认')):
+            r = CampaignClean.__new__(CampaignClean)
+            r.home = Mock(side_effect=frames); r.options = {}; r.report = {}
+            r.ui = Mock(capture=Mock(return_value=help_page), wait=Mock(return_value=help_page))
+            with self.subTest(message), patch('pcrscript.tasks.task_story_event.time.sleep'), \
+                    patch('pcrscript.news.fetch_event_news', return_value=SimpleNamespace(hatsune=None)):
+                if message:
+                    with self.assertRaisesRegex(EventUIError, message):
+                        r.event_identity()
+                else:
+                    self.assertEqual(r.event_identity(), '合成主标题合成副标题')
+
     def test_event_identity_accepts_help_already_closed(self):
         r = CampaignClean.__new__(CampaignClean)
         home = frame(('合成主标题',480,310),('合成副标题',480,370),
@@ -1385,6 +1448,9 @@ class WorkflowTests(TestCase):
         self.assertEqual(battle_result_exit(bottom).text, '下一步')
         drops = frame(('WIN', 480, 70), ('获得道具', 480, 148), ('初次通关', 237, 200), ('下一步', 830, 492))
         self.assertEqual(battle_result_exit(drops).text, '下一步')
+        advance = frame(('获得道具', 480, 148), ('初次通关', 237, 201), ('下一步', 830, 492))
+        self.assertEqual(battle_result_exit(advance).text, '下一步')
+        self.assertIsNone(battle_result_exit(frame(('获得道具', 480, 148), ('下一步', 830, 492))))
         self.assertIsNone(battle_result_exit(frame(('WIN', 480, 70), ('获得道具', 480, 148),
                                                    ('再次挑战', 700, 489), ('下一步', 830, 492))))
         self.assertIsNone(battle_result_exit(frame(('伤害报告', 850, 37), ('下一步', 830, 485))))
@@ -1630,6 +1696,53 @@ class WorkflowTests(TestCase):
             battles.return_value.bosses.side_effect = lambda: sequence.append('bosses')
             self.assertEqual(r.run()['status'], 'complete')
         self.assertEqual(sequence, ['first_clear', 'stories', 'bosses', 'sweep', 'memoirs', 'missions', 'exchange'])
+
+    def test_bosses_leave_time_for_rewards_before_starting_a_battle(self):
+        from pcrscript.tasks import event_battle
+        for remaining, enough in ((event_battle.REWARD_RESERVE + 219, False), (event_battle.REWARD_RESERVE + 230, True)):
+            b = event_battle.EventBattles.__new__(event_battle.EventBattles)
+            b.r = SimpleNamespace(deadline=1000.0 + remaining, options=dict(battle_timeout=220),
+                                  report=dict(pending=[]))
+            with self.subTest(remaining), patch.object(event_battle.time, 'monotonic', return_value=1000.0):
+                self.assertEqual(b.battle_time_left(), enough)
+                self.assertEqual(bool(b.r.report['pending']), not enough)
+
+    def test_task_deadline_never_abandons_a_running_battle(self):
+        combat = EventCombat.__new__(EventCombat)
+        combat.r = SimpleNamespace(options=dict(battle_timeout=220), story_dialog=Mock(return_value=False),
+                                   check_deadline=Mock(side_effect=EventUIError('活动任务达到总运行时间上限')))
+        combat.ui = Mock(capture=Mock(return_value=frame(('体力恢复', 480, 200), ('取消', 370, 480))))
+        combat.match = lambda key, screen: None
+        self.assertEqual(combat.run(resume=True).outcome, 'blocked')
+        combat.r.check_deadline.assert_not_called()
+
+    def test_first_clear_stop_keeps_other_steps_only_without_battle_doubt(self):
+        from pcrscript.tasks.event_first_clear import StaminaShortage
+        cases = (('no party', [], EventUIError('没有可编队伍'), True),
+                 ('stamina after settled run', [{'result': {}}], StaminaShortage('体力不足'), True),
+                 ('unsettled run', [{}], EventUIError('自动推进超时'), False),
+                 ('unexplained balance', [{'result': {}}], EventUIError('余额低于预期'), False))
+        for label, runs, error, continues in cases:
+            r = CampaignClean.__new__(CampaignClean)
+            r.options = dict(first_clear=True, bosses=False)
+            r.report = dict(status='running', pending=[], first_clear_runs=runs)
+            r.robot = Mock(); r.log = Mock(); r.report_progress = Mock(); r.unreconciled = Mock()
+            r.enter = Mock(return_value=True)
+            for name in ('sweep', 'stories', 'memoirs', 'missions', 'exchange'):
+                setattr(r, name, Mock())
+            with self.subTest(label), TemporaryDirectory() as folder, \
+                    patch('pcrscript.tasks.event_battle.EventBattles') as battles, \
+                    patch('pcrscript.tasks.task_home.ToHomePage'):
+                r.ui = SimpleNamespace(output=Path(folder), save=Mock())
+                battles.return_value.first_clear.side_effect = error
+                if continues:
+                    self.assertEqual(r.run()['status'], 'partial')
+                    r.missions.assert_called_once()
+                    self.assertIn('首通未完成', r.report['pending'][0])
+                else:
+                    with self.assertRaises(EventUIError):
+                        r.run()
+                    r.sweep.assert_not_called()
 
 
 

@@ -68,6 +68,16 @@ class ScheduleTests(TestCase):
                           for call in self.ui.click.call_args_list],
                          ['一键自动',(589,372),(480,480),'关闭'])
 
+    def test_disabled_auto_button_may_read_slightly_lower_but_white_controls_may_not(self):
+        def rescored(text, score):
+            view = book(9)
+            next(item for item in view.items if item.text == text).score = score
+            return view
+        self.assertTrue(Schedule.book(rescored('一键自动', .933)))
+        self.assertFalse(Schedule.book(rescored('一键自动', .89)))
+        self.assertFalse(Schedule.book(rescored('关闭', .933)))
+        self.assertFalse(Schedule.book(rescored('列表设定', .933)))
+
     def test_home_entry_is_not_repeated_while_the_book_opens(self):
         home = screen(('日程表',761,432))
         opening = screen(('执行',761,432), ('正在进行数据连接',820,40))

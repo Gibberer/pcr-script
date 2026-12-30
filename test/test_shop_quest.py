@@ -36,7 +36,7 @@ class ShopQuestTests(unittest.TestCase):
         purchase = label("批量购入2,784,000", 790, 438)
         selection = Mock()
         selection.find.side_effect = lambda pattern, *args, **kwargs: (
-            purchase if pattern.startswith("批量购入") else None)
+            purchase if "批量购入" in pattern else None)
         confirmation = Mock()
         confirmation.find.return_value = None
         confirmation.text.return_value = "总计 2,000,000 玛那"
@@ -44,6 +44,13 @@ class ShopQuestTests(unittest.TestCase):
         with self.assertRaisesRegex(EventUIError, "总价"):
             task.buy(1, selection)
         task.ui.click.assert_called_once_with(purchase)
+
+    def test_bulk_purchase_button_accepts_both_client_layouts_only(self):
+        from pcrscript.tasks.task_shop import BOTTOM, PURCHASE
+        for text in ('批量购入2,784,000', '购买2,784,000个'):
+            self.assertIsNotNone(screen((text, 858, 439)).find(PURCHASE, BOTTOM, exact=True))
+        for text in ('购买', '立刻更新', '购买2,784,000'):
+            self.assertIsNone(screen((text, 858, 439)).find(PURCHASE, BOTTOM, exact=True))
 
     def test_mana_receipt_checks_both_spend_and_balance(self):
         screen = EventScreen(np.zeros((540, 960, 3), dtype=np.uint8), [

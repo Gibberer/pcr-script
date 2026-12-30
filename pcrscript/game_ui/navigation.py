@@ -24,6 +24,19 @@ def character_story_skip(ui, screen) -> bool:
     return False
 
 
+def data_download_confirm(screen):
+    """Client 12.6.1 asks before fetching an activity's in-game data
+    (2026-12-30 story event). It only downloads game resources; a story
+    prompt that also offers voice data keeps its own voiceless choice."""
+    title = screen.find('数据下载', (300, 110, 660, 175), exact=True)
+    if (title is None or title.score < .95
+            or not screen.find('即将下载新增数据', (240, 180, 720, 300))
+            or screen.find('语音', (240, 110, 720, 420))):
+        return None
+    button = screen.find('确认', (485, 340, 700, 405), exact=True)
+    return button if button and button.score >= .95 and screen.blue_button(button) else None
+
+
 def exploration_list_exit(screen):
     # Read-only list dialogs whose 关闭 spends nothing: the exploration party
     # list and a level-break ring list left open by an interrupted run.
@@ -65,7 +78,10 @@ def battle_result_exit(screen):
     following = screen.find('下一步', (740, 455, 920, 525), exact=True)
     if following and following.score >= .95 and not screen.find('再次挑战', exact=True):
         # The following page lists the drops under WIN (observed 2026-12-09).
-        win = screen.find('WIN', (330, 0, 630, 130), exact=True)
+        # An auto-advance leaves 战斗胜利 there; its artwork is often unread,
+        # and the 初次通关 ribbon proves the same settlement (2026-12-30).
+        win = (screen.find('WIN|战斗胜利', (330, 0, 630, 130), exact=True)
+               or screen.find('初次通关', (180, 185, 295, 215), exact=True))
         items = screen.find('获得道具', (380, 125, 580, 170), exact=True)
         if win and items and min(win.score, items.score) >= .95:
             return following

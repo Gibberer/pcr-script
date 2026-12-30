@@ -3,10 +3,13 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import Mock
 
+import cv2 as cv
 import numpy as np
 
 from pcrscript.game_ui.screen import EventScreen, EventUIError, TextBox
-from pcrscript.tasks.task_character_upgrade import UpgradeAllCharacters, selected_count
+from pcrscript.tasks.task_character_upgrade import (
+    MODE_OPTIONS, UpgradeAllCharacters, selected_count, selected_modes)
+from ui_fixtures import screen as synthetic_screen
 
 
 def screen(count=None, enabled=False):
@@ -18,6 +21,18 @@ def screen(count=None, enabled=False):
     s = EventScreen(np.zeros((540,960,3), dtype=np.uint8), items)
     s.blue_button = Mock(return_value=enabled)
     return s
+
+
+def modes(*selected, options=MODE_OPTIONS):
+    s = synthetic_screen(('一键强化对象设置',480,43), ('取消',370,479), ('确认',589,479),
+                         *((label,360,y) for label,(_,y) in options.items()))
+    for label in selected:
+        cv.circle(s.image, MODE_OPTIONS[label], 13, (235,140,40), -1)
+    return s
+
+
+def page(mode):
+    return synthetic_screen(('一键强化',480,43), (mode,99,414))
 
 
 class CharacterUpgradeTests(TestCase):
@@ -95,3 +110,29 @@ class CharacterUpgradeTests(TestCase):
             with self.assertRaises(EventUIError):
                 task.batches('auto')
             self.assertEqual(task.report['history'], [])
+
+    def test_mode_popup_confirms_only_the_requested_mode(self):
+        with tempfile.TemporaryDirectory() as root:
+            task = self.task(root, [page('自动强化'), page('品级提升')])
+            task.ui.capture.return_value = modes('品级提升')
+            task.select_mode('rank')
+            self.assertEqual([c.args[0] for c in task.ui.click.call_args_list],
+                             [(110,414), MODE_OPTIONS['品级提升']])
+            self.assertEqual(task.ui.expect_click.call_args.args[0], '确认')
+
+    def test_mode_popup_never_confirms_unique_equipment_or_unknown_state(self):
+        missing = {k: v for k, v in MODE_OPTIONS.items() if k != '专用装备强化'}
+        self.assertIsNone(selected_modes(modes('品级提升', options=missing)))
+        for observed in (modes('专用装备强化'), modes('品级提升','专用装备强化'), modes(), modes(options=missing)):
+            with tempfile.TemporaryDirectory() as root:
+                task = self.task(root, [page('自动强化')])
+                task.ui.capture.return_value = observed
+                with self.assertRaises(EventUIError):
+                    task.select_mode('rank')
+                self.assertEqual([c.args[0] for c in task.ui.expect_click.call_args_list], ['取消'])
+
+    def test_current_mode_is_not_reopened(self):
+        with tempfile.TemporaryDirectory() as root:
+            task = self.task(root, [page('自动强化')])
+            task.select_mode('auto')
+            task.ui.click.assert_not_called()

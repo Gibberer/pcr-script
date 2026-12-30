@@ -439,9 +439,13 @@ class FirstClearTests(TestCase):
             battle = frame(('菜单', 900, 30), ('1:20', 800, 30))
             end = frame(('自动推进结束', 480, 148), (reason, 480, 238), ('确认', 480, 370),
                         ('13', 555, 200), ('160', 677, 311))
-            run.ui = ReplayUI([settings, settings, battle, end])
+            # Effects hid the clock and menu glyph; the prompt is recoverable.
+            hidden = frame(('菜单', 900, 30), ('正在自动进行', 98, 72), ('98140年', 800, 30))
+            prompt = frame(('自动推进停止', 480, 147), ('停止自动推进吗？', 478, 239),
+                           ('取消', 370, 371), ('确认', 590, 371))
+            run.ui = ReplayUI([settings, settings, battle, hidden, prompt, end])
             run.ui.expect_click = Mock()
-            run.b.combat = SimpleNamespace(match=lambda key, screen: screen.find('菜单'))
+            run.b.combat = SimpleNamespace(match=lambda key, screen: screen is battle)
             run.r.entry_dialog = Mock(return_value=False)
             run.r.story_dialog = Mock(return_value=False)
             with patch.object(run, 'select_strategy_party', return_value=True),                     patch('pcrscript.tasks.event_first_clear.time.sleep'):
@@ -450,7 +454,7 @@ class FirstClearTests(TestCase):
                 else:
                     with self.assertRaisesRegex(EventUIError, '提前停止'):
                         run.advance()
-            self.assertEqual(run.ui.clicks, ['立即发动', '战斗开始'])
+            self.assertEqual(run.ui.clicks, ['立即发动', '战斗开始', '取消'])
             run.r.story_dialog.assert_not_called()
 
     def make_runner(self, budget=200):
