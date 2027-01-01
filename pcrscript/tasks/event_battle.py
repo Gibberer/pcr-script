@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 import re
-from pcrscript.run_session import clock as time
+from pcrscript.run_session import checkpoint, clock as time
 
 import cv2 as cv
 import numpy as np
@@ -19,6 +19,9 @@ from ..game_ui.battle_status import portrait_states
 from .strategy_trial import TrialFormation
 from .strategy_party_pool import boss_parties, next_boss_party
 from ..templates import ImageTemplate
+
+# Seconds kept for missions, exchange and leaving after the last boss battle.
+REWARD_RESERVE = 240
 
 
 def quest_stars(screen: EventScreen, row: TextBox) -> int:
@@ -127,7 +130,7 @@ class EventCombat:
         menu_attempts = 0
         last_menu_request = 0.0
         while time.monotonic() < pause_deadline:
-            self.r.check_deadline()
+            checkpoint()
             # The caller has just observed the menu. Act on that observation
             # before another OCR/capture consumes the opening at 4x speed.
             s = screen if screen is not None else self.ui.capture()
@@ -228,7 +231,9 @@ class EventCombat:
         dead_frames = 0
         result = None
         while time.monotonic() < deadline:
-            self.r.check_deadline()
+            # The attempt is spent: only battle_timeout may end a running
+            # battle. The task deadline is checked before starting one.
+            checkpoint()
             s = self.ui.capture()
             observe = getattr(self.r, 'observe_battle', None)
             if observe:
@@ -483,6 +488,17 @@ class EventBattles:
         return (self.r.options.get('discover_sources', True) and self.source_search_progress.get(key, False)
                 and len(self.source_exclusions.get(key, ())) < self.r.options.get('sources', {}).get('max_videos', 4))
 
+    def battle_time_left(self) -> bool:
+        """Whether one more battle and the reward steps still fit the task."""
+        deadline = getattr(self.r, 'deadline', None)
+        if type(deadline) not in (int, float):
+            return True
+        need = self.r.options.get('battle_timeout', 220) + REWARD_RESERVE
+        if deadline - time.monotonic() >= need:
+            return True
+        self.r.report['pending'].append('剩余运行时间不足以再打一场首领，未开战；先处理领奖与兑换，下次接续')
+        return False
+
     def bosses(self) -> None:
         title = self.r.home().text((0, 160, 940, 460))
         self.r.report["event"] = title
@@ -499,6 +515,9 @@ class EventBattles:
             previous = None
             while total < self.r.options.get("max_boss_attempts", 10):
                 getattr(self.r, 'check_deadline', lambda: None)()
+                if not self.battle_time_left():
+                    self.r.home()
+                    return
                 s = self.r.quests(bosses=True)
                 unlock = s.find('解锁', (500, 390, 710, 465), exact=True)
                 if unlock:
@@ -620,6 +639,10 @@ class EventBattles:
                             self.r.home()
                             continue
                     attempts[(mode, party.name)] += 1
+                # Source search and formation may have used the remaining time.
+                if not self.battle_time_left():
+                    self.r.home()
+                    return
                 self.r.report_progress(f'活动首领 · {difficulty} 模式{mode}战斗与结算')
                 result = self.combat.run(party, selection.get("order"))
                 total += 1

@@ -128,14 +128,16 @@ class Schedule(ImageTask):
     def book(screen):
         if screen.find('正在进行数据连接|连接中|加载中'):
             return False
-        controls = [screen.find(text, roi, exact=True) for text, roi in (
-            ('关闭', (195, 450, 355, 515)),
-            ('列表设定', (370, 450, 545, 515)),
-            ('一键自动', (555, 450, 765, 515)),
+        # The disabled auto button of client 12.6.1 reads at .933; its exact
+        # label and position still count beside two confident controls.
+        controls = [(screen.find(text, roi, exact=True), score) for text, roi, score in (
+            ('关闭', (195, 450, 355, 515), .95),
+            ('列表设定', (370, 450, 545, 515), .95),
+            ('一键自动', (555, 450, 765, 515), .9),
         )]
         # Auto becomes disabled when the whole schedule is done. The two
         # white footer controls distinguish the book from its dimmed backdrop.
-        return (all(item and item.score >= .95 for item in controls)
+        return (all(item and item.score >= score for item, score in controls)
                 and float(screen.image[452:508, 205:535].mean()) > 180)
 
     def completion(self, screen):

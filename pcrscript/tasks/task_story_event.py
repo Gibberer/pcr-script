@@ -4,6 +4,7 @@ from .registry import register
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 from .base import BaseTask, TimeLimitTask, EventNews, TaskOptions, TaskReport
+from ..game_ui.navigation import data_download_confirm
 from ..game_ui.screen import EventScreen
 if TYPE_CHECKING:
     from pcrscript import Robot
@@ -18,8 +19,19 @@ from ..game_ui.event_layout import auto_advance_cancel
 
 # The help heading is plain text; 2026-11-30 CN titles carry （终末）-style
 # parentheses, which OCR returns half-width.
-HELP_TITLE = r'^[\u4e00-\u9fffA-Za-z·\s()（）]{6,60}$'
+HELP_TITLE = r'^[\u4e00-\u9fffA-Za-z·\s()（）\-]{6,60}$'
 
+
+def catalogue_title_confirmed(canonical: str, heading: str, title_parts: list[list[str]]) -> bool:
+    """A Latin logo OCR cannot read (2026-12-30 "Labyrinth -reboot") needs
+    stronger proof: the live help heading equals the current catalogue title
+    in full, and every home frame reads one of its Chinese parts exactly.
+    Rules drawn beside the subtitle may be read as one leading or trailing 一."""
+    known = {normalized(part) for part in canonical.split()
+             if len(re.findall(r'[\u4e00-\u9fff]', part)) >= 4}
+    return bool(known) and normalized(canonical) == heading and all(
+        any(re.fullmatch(f'[一—-]?{re.escape(name)}[一—-]?', part) for name in known for part in parts)
+        for parts in title_parts)
 
 
 # OCR reads the exchange title 兑 as 党 on some frames (2026-12-10).
@@ -55,6 +67,10 @@ class CampaignClean(TimeLimitTask):
 
     def entry_dialog(self, s: EventScreen) -> bool:
         """Advance verified event tutorials or dismiss the daily login receipt."""
+        if button := data_download_confirm(s):
+            self.ui.save('data_download', s)
+            self.ui.click(button, delay=2)
+            return True
         if (s.find('解锁首领战', (300, 110, 660, 185), exact=True)
                 and s.find(r'首领战[（(](?:剧本模式|特别|特别战斗\+)[）)]', (410, 225, 690, 285), exact=True)
                 and s.find('已解锁。?', (410, 265, 620, 310), exact=True)):
@@ -305,24 +321,38 @@ class CampaignClean(TimeLimitTask):
             return boss_rows if bosses else levels
         return self.ui.wait(ready, "关卡列表")
 
+    @staticmethod
+    def catalogue_event_name() -> str:
+        try:
+            from ..news import fetch_event_news
+            current = fetch_event_news().hatsune
+            return re.sub(r'^剧情活动[：:]\s*', '', current.name) if current else ''
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return ''
+
     def event_identity(self) -> str:
         """Read the list-layout event's own title when calendars lag behind."""
         readings = []
-        for _ in range(5):
+        for _ in range(8):
             s = self.home()
             if not s.find(r'举办时间.*\d+/\d+', (300, 420, 680, 465)):
                 raise EventUIError('当前活动举办时间未确认')
             lines = s.all(r'^[\u4e00-\u9fffA-Za-z·]{4,50}$', (300, 280, 680, 425))
             if not 1 <= len(lines) <= 2:
-                raise EventUIError('当前活动中文标题未能唯一确认')
+                # An animated logo passes the score floor as an extra line in
+                # single frames (2026-12-30); such a frame proves nothing.
+                time.sleep(.5)
+                continue
             readings.append([normalized(line.text) for line in sorted(lines, key=lambda line: line.center[1])])
             self.ui.save('event_identity_' + str(len(readings)), s)
             # A decorative main title can fall just under the OCR score floor
             # in one frame (2026-11-30). Compare two frames that both read the
             # most lines instead of a full title against a subtitle alone.
-            if sum(len(parts) == 2 for parts in readings) >= 2:
+            if sum(len(parts) == 2 for parts in readings) >= 2 or len(readings) == 5:
                 break
             time.sleep(.5)
+        if not readings:
+            raise EventUIError('当前活动中文标题未能唯一确认')
         most = max(map(len, readings))
         title_parts = [parts for parts in readings if len(parts) == most][-2:]
         if len(title_parts) < 2:
@@ -338,6 +368,12 @@ class CampaignClean(TimeLimitTask):
         # Decorative title fonts can produce the same wrong OCR twice. Read
         # the plain heading in this event's help and cross-check the two views.
         help_button = s.find('帮助', (850, 0, 960, 85), exact=True)
+        for _ in range(5):
+            if help_button:
+                break
+            # The small label is missed in single frames (2026-12-30).
+            time.sleep(.5)
+            help_button = self.home().find('帮助', (850, 0, 960, 85), exact=True)
         if not help_button:
             raise EventUIError('当前活动帮助入口未确认')
         self.ui.click(help_button)
@@ -363,7 +399,10 @@ class CampaignClean(TimeLimitTask):
         title_parts = [max(orders, key=lambda parts: SequenceMatcher(None,headings[0],''.join(parts)).ratio())
                        for orders in variants]
         names = [''.join(parts) for parts in title_parts]
-        if headings[0] != headings[1] or any(SequenceMatcher(None, headings[0], name).ratio() < .8 for name in names):
+        canonical = self.catalogue_event_name()
+        if headings[0] != headings[1] or (
+                any(SequenceMatcher(None, headings[0], name).ratio() < .8 for name in names)
+                and not catalogue_title_confirmed(canonical, headings[0], title_parts)):
             raise EventUIError('当前活动帮助标题与首页不一致')
         closing = self.ui.wait(lambda frame: frame.event_home or (
             frame.find('帮助',(300,0,700,70),exact=True)
@@ -373,16 +412,12 @@ class CampaignClean(TimeLimitTask):
             self.ui.wait(lambda frame: frame.event_home, '返回活动首页')
         self.report['event_identity'] = {'name': headings[0], 'home_title': names[0], 'basis': 'live_help_and_home'}
         aliases = []
-        try:
-            from ..news import fetch_event_news
-            current = fetch_event_news().hatsune
-            canonical = re.sub(r'^剧情活动[：:]\s*', '', current.name) if current else ''
-            parts = canonical.split()
-            if normalized(canonical) == headings[0] and len(parts) > 1 and all(len(p) >= 3 for p in parts):
-                aliases = parts
+        parts = canonical.split()
+        if normalized(canonical) == headings[0] and len(parts) > 1 and all(len(p) >= 3 for p in parts):
+            # A bare Latin fragment such as "-reboot" is too generic to search.
+            aliases = [p for p in parts if re.search(r'[\u4e00-\u9fff]{2}', p)]
+            if aliases:
                 self.report['event_identity']['alias_basis'] = 'catalogue_matches_live_help'
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            pass
         # Preserve the game's title/subtitle boundaries for public searches.
         # Correct decorative-font OCR using the cross-checked plain heading;
         # never turn an unverified arbitrary substring into an event alias.
@@ -854,6 +889,23 @@ class CampaignClean(TimeLimitTask):
         finally:
             atomic_json(self.ui.output / 'report.json', self.report)
 
+    def first_clear(self, battles) -> None:
+        """A first clear without a usable party must not cost the day's stories,
+        missions and exchange. Any other doubt after an advance still stops."""
+        try:
+            battles.first_clear()
+        except EventUIError as error:
+            from .event_first_clear import StaminaShortage
+            from .task_home import ToHomePage
+            if self.report.get('first_clear_runs') and not isinstance(error, StaminaShortage):
+                raise
+            self.ui.save('first_clear_stopped')
+            self.report['pending'].append('首通未完成：' + str(error))
+            self.log('首通未完成，继续其余活动步骤：' + str(error))
+            ToHomePage(self.robot).run(timeout=60)
+            if not self.enter():
+                raise EventUIError('首通停止后无法返回活动首页') from error
+
     def run(self, hard_chapter: bool = True, exhaust_power: bool = False, *, only: str = 'all') -> TaskReport:
         if only != 'all':
             return self.run_only(only)
@@ -869,7 +921,7 @@ class CampaignClean(TimeLimitTask):
                 battles = EventBattles(self)
             stages = []
             if self.options.get("first_clear", False):
-                stages.append(('首次过关', battles.first_clear))
+                stages.append(('首次过关', lambda: self.first_clear(battles)))
             if self.options.get('bosses', True) and self.options.get('stories', True):
                 stages.append(('剧情', self.stories))
             if self.options.get("bosses", True):

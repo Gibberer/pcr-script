@@ -324,7 +324,10 @@ class TowerTask(TimeLimitTask):
                 if entry is None:
                     local = self.ui.read_region(s, (710, 150, 785, 207), classify=False)
                     top = field.confident(local, '特别', (710,150,785,180))
-                    bottom = field.confident(local, '关卡', (710,175,785,207))
+                    # A festival banner blurs this line to .94 (2026-12-21).
+                    # The exact 特别 above it already identifies the card.
+                    bottom = local.find('关卡', (710,175,785,207), exact=True)
+                    bottom = bottom if bottom and bottom.score >= .9 else None
                     if top and bottom and abs(top.center[0]-bottom.center[0]) < 25:
                         entry = (round((top.center[0]+bottom.center[0])/2),
                                  round((top.center[1]+bottom.center[1])/2))

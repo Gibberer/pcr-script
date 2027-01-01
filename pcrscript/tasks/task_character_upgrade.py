@@ -23,6 +23,20 @@ def checkbox_checked(image, point) -> bool:
                          & (hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 160))) > .12
 
 
+# 客户端 12.6.1 的「一键强化对象设置」单选项。连结RANK 与专用装备强化只用于核对未被选中。
+MODE_OPTIONS = {'自动强化': (291, 135), '品级提升': (291, 201),
+                '连结RANK': (291, 267), '专用装备强化': (291, 333)}
+MODE_LABELS = {'rank': '品级提升', 'auto': '自动强化'}
+
+
+def selected_modes(screen) -> list[str] | None:
+    """Selected radios, or None unless every known option is where expected."""
+    for label, (_, y) in MODE_OPTIONS.items():
+        if not screen.find(label, (315, y-18, 425, y+18), exact=True):
+            return None
+    return [label for label, point in MODE_OPTIONS.items() if checkbox_checked(screen.image, point)]
+
+
 @register('upgrade_all_characters')
 class UpgradeAllCharacters(BaseTask):
     config_section = 'CharacterUpgrade'
@@ -88,11 +102,30 @@ class UpgradeAllCharacters(BaseTask):
                 if not checkbox_checked(self.ui.capture().image, point):
                     raise EventUIError('强化条件勾选状态无法确认')
 
+    def select_mode(self, mode: str) -> None:
+        label = MODE_LABELS[mode]
+        current = (45, 398, 180, 432)
+        if self.bulk().find(label, current, exact=True):
+            return
+        self.ui.click((110, 414))
+        title = '一?键强化对象设置'
+        self.ui.wait(lambda s: s.find(title, (270, 20, 700, 60), exact=True)
+                     and selected_modes(s) is not None, '一键强化对象设置')
+        self.ui.click(MODE_OPTIONS[label])
+        s = self.ui.capture()
+        if selected_modes(s) != [label]:
+            self.ui.save('mode_unconfirmed', s)
+            self.ui.expect_click('取消', (265, 450, 475, 510), exact=True)
+            raise EventUIError('一键强化对象未确认为'+label+'，未更改设定')
+        self.ui.expect_click('确认', (480, 450, 710, 510), exact=True)
+        if not self.bulk().find(label, current, exact=True):
+            raise EventUIError('一键强化当前设定未变为'+label)
+
     def configure(self, mode: str) -> None:
         self.bulk()
         self.ui.expect_click('解除全选', (650, 90, 770, 130), exact=True)
         self.ui.click((65, 110))  # All elements; never inherit a previous filter.
-        self.ui.click((98, 421 if mode == 'rank' else 384))
+        self.select_mode(mode)
         self.ui.expect_click('变更', (175, 390, 290, 440), exact=True)
         title = '品级提升条件设定' if mode == 'rank' else '自动强化条件设定'
         s = self.ui.wait(lambda s: s.find(title, (270, 20, 700, 60), exact=True), title)

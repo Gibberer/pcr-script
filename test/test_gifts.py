@@ -73,6 +73,25 @@ class GiftTests(TestCase):
             self.assertEqual(json.loads((Path(folder)/'report.json').read_text(encoding='utf-8')), g.report)
             g.free_space.assert_called_once()
 
+    def test_collect_button_dimming_after_click_rereads_the_list(self):
+        with TemporaryDirectory() as folder:
+            g = GetGift(SimpleNamespace(driver=Mock(get_screen_size=Mock(return_value=(960, 540)))), {"output": folder})
+            g.open_gifts = Mock()
+            stale = screen(("礼物箱", 480, 42), ("全部收取", 800, 477))
+            stale.blue_button = Mock(return_value=True)
+            dimmed = screen(("礼物箱", 480, 42), ("全部收取", 800, 477))
+            g.gift_list = Mock(side_effect=[stale, dimmed])
+            def wait(ready, *args, **kwargs):
+                self.assertFalse(ready(stale))
+                self.assertTrue(ready(dimmed))
+                return dimmed
+            g.ui.wait = Mock(side_effect=wait)
+            g.ui.expect_click = Mock()
+            g.ui.click = Mock()
+            self.assertEqual(g.run()["status"], "complete")
+            g.ui.click.assert_called_once()
+            self.assertEqual(g.ui.expect_click.call_args.args[0], "取消")
+
     def test_enough_space_does_not_auto_select_or_dismantle(self):
         with TemporaryDirectory() as folder:
             g = GetGift(SimpleNamespace(driver=Mock(get_screen_size=Mock(return_value=(960, 540)))), {"output": folder})

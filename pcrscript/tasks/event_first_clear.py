@@ -31,6 +31,14 @@ def auto_advance_result(ui, s):
                 stamina_short=short)
 
 
+def stop_advance_cancel(s):
+    """Cancel of the native stop prompt: keeps the running advance going."""
+    if not (s.find('自动推进停止', (300, 110, 660, 185), exact=True)
+            and s.find('停止自动推进吗', (300, 215, 660, 260))):
+        return None
+    return s.find('取消', (265, 340, 475, 405), exact=True)
+
+
 class StaminaShortage(EventUIError):
     """The auto-advance preview needs more stamina than the account holds."""
 
@@ -154,6 +162,8 @@ class EventFirstClear:
 
     def advance(self, without_recovery=False):
         if not self.select_strategy_party():
+            if self.area is None:
+                raise EventUIError('当前活动名称未核实，未搜索攻略队伍，首通未开战')
             raise EventUIError('未找到可编成的本期首领攻略队伍，首通未开战')
         self.ui.expect_click('下一步', (740, 420, 940, 510), exact=True)
         s = self.ui.wait(lambda f: f.find('自动推进设定', (200, 0, 750, 80)), '自动推进设定')
@@ -208,7 +218,16 @@ class EventFirstClear:
             if self.b.combat.match('btn_menu_text', s) or s.find(r'\d:\d{2}', (750, 0, 850, 55)):
                 time.sleep(1)
                 continue
-            if self.r.entry_dialog(s) or self.r.story_dialog(s):
+            if resume := stop_advance_cancel(s):
+                self.ui.save('first_clear_stop_prompt', s)
+                self.ui.click(resume)
+                continue
+            if self.r.entry_dialog(s):
+                continue
+            # Skill effects can hide the clock and menu glyph while OCR still
+            # reads 菜单; opening it there interrupts the advance (2026-12-30).
+            running = s.find('正在自动进行', (0, 40, 200, 110)) and not s.find('剧情梗概|跳过|全文显示')
+            if not running and self.r.story_dialog(s):
                 continue
             time.sleep(1)
         self.ui.save('first_clear_timeout')

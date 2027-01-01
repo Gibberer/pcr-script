@@ -308,7 +308,9 @@ class TowerTests(TestCase):
         adventure=screen(('冒险',100,30),('主线关卡',550,210),('特别',735,171),('关卡',735,189))
         next(i for i in adventure.items if i.text=='关卡').score=.94
         self.frames([adventure,screen(('特别关卡',130,30),('地下城',590,429),('露娜之塔',810,429)),tower()])
-        self.task.ui.read_region.return_value=screen(('特别',735,171),('关卡',735,189))
+        local=screen(('特别',735,171),('关卡',735,189))
+        next(i for i in local.items if i.text=='关卡').score=.94
+        self.task.ui.read_region.return_value=local
         self.assertEqual(field.floor_number(self.task.enter()),11)
         self.assertEqual(self.task.ui.click.call_args_list[0].args[0],(735,180))
 

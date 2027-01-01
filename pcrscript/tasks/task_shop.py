@@ -14,7 +14,10 @@ SHOP_TABS = {
     5: "行会", 6: "大师", 7: "连结", 8: "女神的秘石", 9: "限定",
 }
 HEADER = (90, 50, 950, 94)
-BOTTOM = (645, 413, 930, 465)
+BOTTOM = (645, 413, 935, 465)
+CLEAR = (500, 415, 752, 460)
+# 12.6.1 replaced 批量购入N with a currency icon and 购买N个.
+PURCHASE = r"(?:批量购入[\d,]+|购买[\d,]+个)"
 
 
 def selected_tab(screen: EventScreen, item: Any) -> bool:
@@ -106,10 +109,10 @@ class ShopBuy(BaseTask):
         return s
 
     def clear_selection(self, s: EventScreen) -> EventScreen:
-        clear = s.find("全部解除", (500, 415, 660, 460), exact=True)
+        clear = s.find("全部解除", CLEAR, exact=True)
         if clear:
             self.ui.click(clear)
-            s = self.ui.wait(lambda s: not s.find("全部解除", (500, 415, 660, 460), exact=True), "清除旧选择")
+            s = self.ui.wait(lambda s: not s.find("全部解除", CLEAR, exact=True), "清除旧选择")
         return s
 
     def select(self, tab: int, positions: list[int]) -> EventScreen | None:
@@ -129,7 +132,7 @@ class ShopBuy(BaseTask):
             for pos in positions:
                 self.ui.click((388 + (pos - 1) * 170, 190), delay=.3)
         s = self.shop()
-        purchase = s.find(r"批量购入[\d,]+", BOTTOM)
+        purchase = s.find(PURCHASE, BOTTOM, exact=True)
         if purchase is None:
             if positions == [-1] and s.find("已售罄", (245, 155, 920, 390)):
                 return None
@@ -140,7 +143,7 @@ class ShopBuy(BaseTask):
         return s
 
     def buy(self, tab: int, s: EventScreen) -> dict:
-        item = s.find(r"批量购入[\d,]+", BOTTOM)
+        item = s.find(PURCHASE, BOTTOM, exact=True)
         cost = int(re.search(r"[\d,]+", normalized(item.text)).group().replace(",", ""))
         if cost <= 0:
             raise EventUIError("商店购买金额无效")
